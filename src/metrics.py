@@ -189,6 +189,9 @@ def reset_all():
             m._series.clear()
 
 
+SCHEMA = {"version": 0}     # a konzol (console.create_app) allitja be a tar semaverziojara
+
+
 def _ts(iso_s):
     import datetime as dt
     try:
@@ -212,6 +215,9 @@ def collect_runtime():
     if st is not None:
         add("aiops_start_time_seconds", "gauge", "Start time of the service (unix seconds).", [((), st)])
     add("aiops_threads_running", "gauge", "Background threads started through lifecycle and still alive.", [((), len(lifecycle.running()))])
+    add("aiops_audit_copy_queue", "gauge", "Audit events waiting to be copied to VictoriaLogs.", [((), len(aiops.AUDIT_OUT))])
+    if SCHEMA["version"]:
+        add("aiops_db_schema_version", "gauge", "Schema version of the console database (PRAGMA user_version).", [((), SCHEMA["version"])])
     add("aiops_pending_jobs", "gauge", "Analysis jobs (digest, incident) waiting in the queue.", [((), int(aiops.STATUS.get("pending") or 0))])
     try:
         eps = aiops.STATUS.get("endpoints") or []
@@ -273,6 +279,8 @@ NOTIFICATIONS = Counter("aiops_notifications_total", "Notifications to the Home 
 VL_REQUESTS = Counter("aiops_vl_requests_total", "VictoriaLogs requests.", ("op", "outcome"),
                       {"op": ("query", "insert"), "outcome": ("ok", "error")})
 VL_DURATION = Histogram("aiops_vl_request_duration_seconds", "Duration of one VictoriaLogs request.", ("op",), {"op": ("query", "insert")})
+AUDIT_SHIPPED = Counter("aiops_audit_copies_total", "Audit events copied to VictoriaLogs: ok, error (retried), dropped (queue full).",
+                        ("outcome",), {"outcome": ("ok", "error", "dropped")})
 SUPERVISOR_RUNS = Counter("aiops_supervisor_runs_total", "Supervisor runs by status.", ("status",),
                           {"status": ("ok", "partial", "budget", "error")})
 HTTP_REQUESTS = Counter("aiops_http_requests_total", "Console HTTP requests (route = path template).", ("route", "method", "status"),

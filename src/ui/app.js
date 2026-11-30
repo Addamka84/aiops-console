@@ -578,6 +578,8 @@ function noveltyPanel() {
           : n.advisor && (n.advisor.state === 'learning' || n.advisor.state === 'training') ? 'noise advisor is learning'
             : n.advisor && n.advisor.state === 'insufficient' ? 'noise advisor: not enough labelled patterns yet' : ''].filter(Boolean).join(' · ');
   const text = (x) => x.host + ' | ' + x.ident + ' | ' + x.tmpl;
+  // summary findings (several patterns of one source, or the scan cap) have no single line to build a rule or detector from
+  const summary = (x) => x.key === 'many' || String(x.key || '').startsWith('rollup:');
   const row = (x) => h('tr', {},
     h('td', { class: 'small nowrap' }, fmtTime(x.ts)),
     h('td', {}, h('span', { class: 'badge sev-' + (x.kind === 'spike' ? 'medium' : 'low') }, x.kind)),
@@ -587,11 +589,12 @@ function noveltyPanel() {
       x.likely_noise ? h('div', {}, h('span', { class: 'badge sev-low', title: 'Advisory only (score ' + x.noise_score + '): similar to lines your noise rules already cover. Nothing is filtered; review it, then add a rule or dismiss.' }, 'likely noise')) : null),
     h('td', { class: 'num small nowrap' }, fmtN(x.hits) + 'x', x.kind === 'spike' ? h('div', { class: 'muted' }, 'usual ~' + x.baseline) : null),
     h('td', { class: 'nowrap' },
-      h('button', { class: 'btn', title: 'Propose a noise rule for this line (review it on the Proposals page)', onclick: () => noveltyDo(async () => {
+      summary(x) ? h('span', { class: 'muted small', title: 'Several patterns in one finding: use the examples to write a rule by hand' }, 'summary ') : null,
+      summary(x) ? null : h('button', { class: 'btn', title: 'Propose a noise rule for this line (review it on the Proposals page)', onclick: () => noveltyDo(async () => {
         const r = await api('POST', '/api/v1/proposals', { key: 'known', comment: 'noise from the novelty detector: ' + x.ident, patch: { add_noise: [ruleFromLine(text(x))] } });
         toast('Proposal #' + r.id + ' created.'); refreshPendingCount();
       }) }, '+ noise'), ' ',
-      h('button', { class: 'btn', title: 'Draft a detector for this pattern (alert when it appears): files a proposal with a 7-day backtest; the detector stays disabled until you approve and enable it', onclick: () => noveltyDo(async () => {
+      summary(x) ? null : h('button', { class: 'btn', title: 'Draft a detector for this pattern (alert when it appears): files a proposal with a 7-day backtest; the detector stays disabled until you approve and enable it', onclick: () => noveltyDo(async () => {
         const r = await api('POST', '/api/v1/novelty/' + x.id + '/detector-draft');
         toast('Detector proposal #' + r.id + ' created (' + r.backtest.firings + ' firing(s) in ' + (r.backtest.hours / 24) + ' days).'); refreshPendingCount();
       }) }, '+ detector'), ' ',

@@ -24,6 +24,7 @@ SOURCES = (
     ("docker", "pipeline:docker", "host", "appname", None),
 )
 LEVEL_NAMES = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"]
+SEVERE_LEVELS = ("emerg", "alert", "crit", "err", "error", "warning")   # a level_rank <= SEVERE_RANK szintek nevei
 LIVE_LIMIT = 3000        # sablon / forras / ablak
 BACKFILL_LIMIT = 20000   # sablon / forras / 12 oras darab
 BACKFILL_CHUNK_H = 12
@@ -36,7 +37,19 @@ RETAIN_PATTERNS_DAYS = 60
 RETAIN_FINDINGS_DAYS = 30
 MAX_BACKFILL_FAILS = 5
 
-NORM_VERSION = 3         # a sablonkepzes verzioja: valtozasakor a tarolt mintak egyszer ujrakulcsolodnak (_migrate)
+# Zajcsokkentes (2026-11-30, docs/aiops-ujminta-zaj-javaslat.md; a 4 napos elo mintan ~124 -> ~35-40 lelet/nap):
+SEVERE_RANK = 4          # level_rank <= 4: warning vagy sulyosabb (err, error, crit, ...): mindig egyenkent, azonnal jelentjuk
+INFO_MIN_HITS = 2        # az info/notice szintu uj minta csak ennyi elofordulastol lelet (az egyszeri sor csak tanulodik)
+ROLLUP_OVER = 5          # ha egy forrasbol (source+ident) egy ablakban ennel tobb uj info-minta jon: egy osszesito lelet
+ROLLUP_EXAMPLES = 3
+MAX_FINDINGS = 5000      # a lelet-tar plafonja (elobb a lezart, aztan az info-leletek esnek ki)
+INFO_AUTO_DISMISS_DAYS = 7
+# Python-traceback keretsorok: a syslog a stack trace minden sorat kulon uzenetkent hozza; ezek mintakent tanulodnak, de leletet
+# nem adnak (a hibat jelzo fejsor, pl. "ERROR (MainThread) [komponens] ...", tovabbra is lelet).
+TRACEBACK_RX = re.compile(r"^\s*(File \"[^\"]*\", line <N>|Traceback \(most recent call last\)|During handling of the above exception"
+                          r"|The above exception was the direct cause)")
+
+NORM_VERSION = 3        # a sablonkepzes verzioja: valtozasakor a tarolt mintak egyszer ujrakulcsolodnak (_migrate)
 MAX_PATTERNS = 250000
 
 # A VictoriaLogs collapse_nums csak a szamokat vonja ossze; a hexa azonositok (konteneres veth-nevek, rovid hash-ek) es a "56AM"
@@ -187,6 +200,39 @@ def _backfill_failed(store, now):
 
 # ---------------------------------------------------------------- elo feldolgozas
 
+def is_summary(finding):
+    """Osszesito lelet (nem egy konkret minta): ebbol nem keszulhet detektor vagy zajszabaly."""
+    k = str(finding.get("key", ""))
+    return k == "many" or k.startswith("rollup:")
+
+
+def reportable_new(new_c):
+    """Az uj mintakbol a lelet-jeloltek (lasd a zajcsokkentes allandoit):
+    1. a traceback-keretsorok kiesnek; 2. az info/notice szintu egyszeri sor kiesik (INFO_MIN_HITS);
+    3. ha egy forrasbol ROLLUP_OVER-nel tobb info-minta maradt, helyettuk egy osszesito 'rollup:' lelet jon (peldakkal).
+    A warning vagy sulyosabb mintak (a traceback kivetelevel) mind egyenkent maradnak."""
+    out, info_by_src = [], {}
+    for r in new_c:
+        if TRACEBACK_RX.match(r["tmpl"]):
+            continue
+        if level_rank(r["level"]) <= SEVERE_RANK:
+            out.append(r)
+        elif r["hits"] >= INFO_MIN_HITS:
+            info_by_src.setdefault((r["source"], r["ident"]), []).append(r)
+    for (source, ident), rs in info_by_src.items():
+        if len(rs) <= ROLLUP_OVER:
+            out.extend(rs)
+            continue
+        rs.sort(key=lambda r: -r["hits"])
+        hosts = sorted({r["host"] for r in rs})
+        ex = " || ".join(aiops.cut(r["tmpl"], 110) for r in rs[:ROLLUP_EXAMPLES])
+        out.append({"key": "rollup:" + hashlib.sha1(f"{source}|{ident}".encode("utf-8", "replace")).hexdigest()[:16],
+                    "source": source, "host": hosts[0] if len(hosts) == 1 else "(several)", "ident": ident, "level": "info",
+                    "tmpl": aiops.cut(f"{len(rs)} new info patterns from this source in one scan window, e.g.: {ex}", 400),
+                    "hits": sum(r["hits"] for r in rs)})
+    return out
+
+
 def _process(store, known, rows, t_from, t_to, now, learning):
     keyed = _merge(rows)
     existing = store.nov_patterns(keyed.keys())
@@ -214,6 +260,7 @@ def _process(store, known, rows, t_from, t_to, now, learning):
         store.nov_upsert(ups)
     ts = aiops.iso(now)
     items = []
+    new_c = reportable_new(new_c)
     new_c.sort(key=lambda r: (level_rank(r["level"]), -r["hits"]))
     for r in new_c[:MAX_NEW_PER_SCAN]:
         items.append({"ts": ts, "kind": "new", "key": r["key"], "source": r["source"], "host": r["host"], "ident": r["ident"],
@@ -250,7 +297,8 @@ def _scan(store, known, now):
     STATE["truncated"] = trunc
     STATE["last_scan"] = aiops.iso(now)
     store.nov_prune(aiops.iso(now - dt.timedelta(days=RETAIN_PATTERNS_DAYS)), MAX_PATTERNS,
-                    aiops.iso(now - dt.timedelta(days=RETAIN_FINDINGS_DAYS)))
+                    aiops.iso(now - dt.timedelta(days=RETAIN_FINDINGS_DAYS)), MAX_FINDINGS)
+    store.nov_autodismiss(aiops.iso(now - dt.timedelta(days=INFO_AUTO_DISMISS_DAYS)), SEVERE_LEVELS)
 
 
 def step(store, known, now=None):

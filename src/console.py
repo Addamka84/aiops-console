@@ -177,6 +177,7 @@ def create_app(rt, tokens=None):
         tokens = {"read": os.environ.get("CONSOLE_READ_TOKEN", "").strip(), "operator": os.environ.get("CONSOLE_OPERATOR_TOKEN", "").strip(),
                   "admin": os.environ.get("CONSOLE_ADMIN_TOKEN", "").strip(), "metrics": os.environ.get("CONSOLE_METRICS_TOKEN", "").strip()}
     store = rt.store
+    metrics.SCHEMA["version"] = store.schema_version
     noisemodel.ADVISOR.attach(store)
     app = FastAPI(title="aiops-console", version="1.0", description="Configuration and control API of the aiops service.")
 
@@ -327,6 +328,7 @@ def create_app(rt, tokens=None):
         s["settings"] = settings.effective((store.current("settings") or {"content": {}})["content"])
         s["notify_configured"] = bool(aiops.CFG["HA_WEBHOOK_URL"])
         s["rules_sync"] = rulesync.status()
+        s["db"] = {"schema_version": store.schema_version, "warning": store.schema_warning, "audit_copy_queue": len(aiops.AUDIT_OUT)}
         s["next_digest_utc"] = next_digest()
         return s
 
@@ -578,6 +580,8 @@ def create_app(rt, tokens=None):
         f = store.nov_finding(fid)
         if not f:
             raise HTTPException(404, f"no finding {fid}")
+        if novelty.is_summary(f):
+            raise HTTPException(422, {"errors": ["this is a summary finding (several patterns), not one pattern: draft a detector from a single finding"]})
         cur = (store.current("detectors") or {"content": {}})["content"] or {}
         dets = list(cur.get("detectors", []))
         try:
@@ -1134,5 +1138,26 @@ def create_app(rt, tokens=None):
     @app.get("/api/v1/audit")
     def audit(limit: int = Query(100, ge=1, le=1000), _: Actor = Depends(admin)):
         return store.audit_list(limit)
+
+    @app.get("/api/v1/audit/verify")
+    def audit_verify(days: int = Query(7, ge=1, le=30), _: Actor = Depends(admin)):
+        """Az audit hash-lancanak ellenorzese (P1/6): a teljes helyi lanc, es hogy a VictoriaLogsba orankent irt horgonyok (a lanc vege
+        az adott pillanatban) megvannak-e a helyi auditban. Egy hianyzo horgony = a lanc vegerol sorok tuntek el vagy at lettek irva."""
+        out = {"local": store.audit_verify(), "anchors": {"checked": 0, "missing": [], "error": ""}}
+        try:
+            rows = aiops.vl_query(f"_time:{int(days)}d pipeline:ai kind:audit_anchor | fields _time, audit_id, hash | sort by (_time desc) | limit 500")
+            for r in rows:
+                out["anchors"]["checked"] += 1
+                try:
+                    aid = int(r.get("audit_id") or 0)
+                except ValueError:
+                    aid = 0
+                if aid >= out["local"]["first_id"] and not store.audit_has(aid, str(r.get("hash", ""))):
+                    out["anchors"]["missing"].append({"time": r.get("_time", ""), "audit_id": aid})
+        except (OSError, ValueError) as e:
+            out["anchors"]["error"] = vl_down(e)
+        out["anchors"]["missing"] = out["anchors"]["missing"][:20]
+        out["ok"] = out["local"]["ok"] and not out["anchors"]["missing"] and not out["anchors"]["error"]
+        return out
 
     return app

@@ -121,7 +121,7 @@ CFG = {
     "RULES_SYNC": os.environ.get("RULES_SYNC", "off"),                           # on | off
     "RULES_SYNC_TIMEOUT_S": _env_int("RULES_SYNC_TIMEOUT_S", 40),                # mp: a reload utani ellenorzes idokerete
 }
-__version__ = "2.0.0-alpha.45"
+__version__ = "2.0.0-alpha.46"
 # A kornyezeti valtozokbol szarmazo alapertekek (a konzolbol szerkesztett felulirasok ezekre rakodnak ra).
 ENV_CFG = {k: (list(v) if isinstance(v, list) else v) for k, v in CFG.items()}
 
@@ -2506,6 +2506,56 @@ def endpoint_check_loop():
         lifecycle.sleep(5)
 
 
+# ---------------------------------------------------------------- audit-masolat a VictoriaLogsba (P1/6)
+AUDIT_OUT = []                 # a meg el nem kuldott audit-esemenyek (a tar on_audit horga tolti; a fo ciklus kuldi)
+AUDIT_LOCK = threading.Lock()
+AUDIT_OUT_MAX = 10000          # ennyi felett (tartos VictoriaLogs-kieses) a legregebbiek elvesznek a masolatbol (a helyi audit megvan)
+AUDIT_BATCH = 500
+AUDIT_ANCHOR_S = 3600
+_AUDIT_ANCHOR = {"last": 0.0, "hash": ""}
+
+
+def queue_audit(ev):
+    """A tar (store.on_audit) hivja minden audit-bejegyzesnel: csak sorba allit, nem kuld (a tar zarja alatt fut)."""
+    with AUDIT_LOCK:
+        AUDIT_OUT.append(ev)
+        if len(AUDIT_OUT) > AUDIT_OUT_MAX:
+            n = len(AUDIT_OUT) - AUDIT_OUT_MAX
+            del AUDIT_OUT[:n]
+            metrics.AUDIT_SHIPPED.inc(n, outcome="dropped")
+
+
+def flush_audit(store):
+    """Az audit-esemenyek (pipeline:ai kind:audit) es orankent a lanc vegenek horgonya (kind:audit_anchor) a VictoriaLogsba.
+    Hibanal a sor megmarad, a kovetkezo korben ujra. SOHA nem dob kivetelt."""
+    with AUDIT_LOCK:
+        batch = AUDIT_OUT[:AUDIT_BATCH]
+    if batch:
+        evs = [{"_time": e["ts"], "pipeline": "ai", "kind": "audit", "audit_id": str(e["audit_id"]), "actor": e["actor"],
+                "action": e["action"], "hash": e["hash"], "_msg": redact(f"[audit] {e['actor']} {e['action']}: {e['detail']}")[:2000]}
+               for e in batch]
+        try:
+            vl_insert(evs)
+        except OSError as e:
+            metrics.AUDIT_SHIPPED.inc(len(batch), outcome="error")
+            log(f"audit-masolat a VictoriaLogsba sikertelen ({len(batch)} esemeny, ujraprobalja): {e}", key="audit_ship")
+            return
+        with AUDIT_LOCK:
+            del AUDIT_OUT[:len(batch)]
+        metrics.AUDIT_SHIPPED.inc(len(batch), outcome="ok")
+    if store is None or time.monotonic() - _AUDIT_ANCHOR["last"] < AUDIT_ANCHOR_S:
+        return
+    try:
+        head = store.audit_head()
+        if head["hash"] and head["hash"] != _AUDIT_ANCHOR["hash"]:
+            vl_insert([{"_time": iso(utcnow()), "pipeline": "ai", "kind": "audit_anchor", "audit_id": str(head["id"]), "hash": head["hash"],
+                        "_msg": f"[audit anchor] chain head #{head['id']} {head['hash']}"}])
+            _AUDIT_ANCHOR["hash"] = head["hash"]
+        _AUDIT_ANCHOR["last"] = time.monotonic()
+    except Exception as e:  # noqa: BLE001
+        log(f"audit-horgony irasa sikertelen: {type(e).__name__}: {e}", key="audit_anchor")
+
+
 def send_heartbeat(pool, state):
     """Eletjel a tarba: a vmalert 'AIOpsDown' / 'AIOpsLLMUnavailable' szabalya ezt figyeli. SOHA nem dob kivetelt.
 
@@ -2579,6 +2629,7 @@ def service_loop(get_known, store=None):
             poll_detectors(state, now)
             flush_alerts(state, now)
             expire_jobs(state)
+            flush_audit(store)
             if state["pending"]:
                 job = state["pending"][0]
                 res = run_job(job, known, pool)
@@ -2593,6 +2644,7 @@ def service_loop(get_known, store=None):
             log(f"varatlan hiba: {type(e).__name__}: {e}", key="loop_error")
         WAKE.wait(CFG["LOOP_S"])
         WAKE.clear()
+    flush_audit(None)       # a leallasig keletkezett audit-esemenyek (horgony nelkul)
     try:
         save_state(state)
     except Exception as e:  # noqa: BLE001

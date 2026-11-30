@@ -25,6 +25,9 @@ def main():
     data_dir = os.environ.get("DATA_DIR", "/data")
     os.makedirs(data_dir, exist_ok=True)
     rt = runtime.Runtime(Store(os.path.join(data_dir, "console.db")))
+    if rt.store.schema_warning:
+        aiops.log(f"konzol-adatbazis: {rt.store.schema_warning}")
+    rt.store.on_audit = aiops.queue_audit       # minden audit-bejegyzes masolata a VictoriaLogsba (a fo ciklus kuldi, P1/6)
     rt.bootstrap()
 
     if args.once:

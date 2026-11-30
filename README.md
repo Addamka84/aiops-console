@@ -27,7 +27,10 @@ All screenshots come from the [demo environment](demo/README.md): synthetic even
   and acknowledged problems are dropped from the model's *output*.
 - **The LLM endpoint may be off** (e.g. a gaming PC): short probe timeout, per-endpoint exponential backoff, jobs wait in a queue with TTLs, no busy loops.
 - **Config is data, not code**: noise list, known issues, lab facts and settings live in a versioned SQLite store, are edited through the API,
-  and take effect immediately (hot reload). Every change is a new revision and can be rolled back. There is an audit log.
+  and take effect immediately (hot reload). Every change is a new revision and can be rolled back. There is an audit log; it is
+  hash-chained and copied to VictoriaLogs, so a later edit or deletion shows up in `GET /api/v1/audit/verify`.
+  The database carries a schema version: a migration runs once at start, after a `console.db.pre-v<N>` copy, and only ever adds
+  tables or columns, so going back to the previous image still works.
 - **Changes can be proposed**: a read-only token can *propose* a change (a small patch); an admin approves it (with a diff) before it applies.
 - **Dry run before you save**: `POST /api/v1/test/known` replays a candidate rule set against the live logs and shows what each rule would remove
   and what would still reach the model.
@@ -155,6 +158,7 @@ it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot
 | `GET /rules/preview` (read), `POST /rules/preview` (read) | the vmalert rule file rendered from the saved (or a posted unsaved) `rules` document, or the validation errors |
 | `GET /rules/sync` (read), `POST /rules/sync` (admin) | state of the release to vmalert (last attempt, released revision, the live vmalert view of the managed groups); re-apply now (409 when sync is off) |
 | `GET /audit` (admin) | who changed what |
+| `GET /audit/verify?days=7` (admin) | checks the audit hash chain, and that the hourly chain anchors written to VictoriaLogs are still in the local audit (a missing anchor means rows were removed or rewritten) |
 | `GET /whoami` (read) | role of the token; `POST /config/{key}/diff`, `GET /config/{key}/revisions/{id}/diff` (read): diff previews |
 
 `known` patch keys: `add_noise`, `remove_noise`, `add_known_issues`, `remove_known_issue_ids`, `set_context`,

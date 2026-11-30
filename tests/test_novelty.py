@@ -168,7 +168,7 @@ class NewPatternTests(Base):
         self.assertEqual(got, {"syslog": "err", "journald": "err", "docker": "info"})
 
     def test_missing_priority_field_does_not_break_the_scan(self):
-        self.rows["journald"] = [{"_HOSTNAME": "srv", "SYSLOG_IDENTIFIER": "x", "_msg": "no priority field", "hits": "1"}]
+        self.rows["journald"] = [{"_HOSTNAME": "srv", "SYSLOG_IDENTIFIER": "x", "_msg": "no priority field", "hits": "2"}]   # info: 2+ hits
         self.run_steps(None, 0, 20)
         f = self.store.nov_findings("open")
         self.assertEqual([(x["source"], x["level"]) for x in f], [("journald", "info")])
@@ -181,7 +181,8 @@ class NewPatternTests(Base):
         self.assertEqual((len(f), f[0]["hits"]), (1, 5))
 
     def test_many_new_patterns_are_capped_with_a_summary(self):
-        self.rows["docker"] = [dock(f"unique message {i} xx{chr(97 + i % 26)}{i}") for i in range(40)]
+        # error level: these stay single findings (info ones of one source would be rolled up into one summary)
+        self.rows["docker"] = [dock(f"unique error message {i} xx{chr(97 + i % 26)}{i}") for i in range(40)]
         self.run_steps(None, 0, 20)
         f = self.store.nov_findings("open", limit=100)
         self.assertEqual(len(f), novelty.MAX_NEW_PER_SCAN + 1)

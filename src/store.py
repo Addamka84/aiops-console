@@ -4,7 +4,9 @@ Dokumentumkulcsok: 'known' (zaj + ismert ugyek + labor-tenyek), 'settings' (felu
 Minden iras uj verzio (a regi megmarad, visszaallithato). Titkok SOHA nem kerulnek ide.
 """
 import datetime as dt
+import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -12,6 +14,34 @@ import time
 from merge import merge3
 
 KEEP_REVISIONS = 200
+
+# Semaverzio (PRAGMA user_version, P1/6). SZABALY: csak hozzaado migracio (uj tabla, uj oszlop alapertekkel, uj index), hogy egy
+# rossz kiadas utan az elozo lemezkep az ujabb adatbazissal is fusson (a visszaallas egy image-csere). Ami ebbe nem fer bele,
+# kulon terv, kulon jovahagyas, kezi visszaallitoval.
+SCHEMA_VERSION = 2
+
+
+def audit_hash(prev, ts, actor, action, detail):
+    """Az audit hash-lanc egy eleme: az elozo sor hash-e + a sor tartalma. Modositas, torles vagy beszuras megtori a lancot."""
+    return hashlib.sha256("\x1f".join((prev, ts, actor, action, detail)).encode("utf-8", "replace")).hexdigest()
+
+
+def _m1_baseline(db):
+    """1: a 2026-11-30-i sema (a CREATE TABLE IF NOT EXISTS mar letrehozta): nincs valtozas, csak a verzio kerul be."""
+
+
+def _m2_audit_hash(db):
+    """2: az audit hash-lanca (hash oszlop), a meglevo sorokra egyszer kiszamolva."""
+    cols = {r[1] for r in db.execute("PRAGMA table_info(audit)")}
+    if "hash" not in cols:
+        db.execute("ALTER TABLE audit ADD COLUMN hash TEXT NOT NULL DEFAULT ''")
+    prev = ""
+    for r in db.execute("SELECT id, ts, actor, action, detail FROM audit ORDER BY id").fetchall():
+        prev = audit_hash(prev, r[1], r[2], r[3], r[4])
+        db.execute("UPDATE audit SET hash=? WHERE id=?", (prev, r[0]))
+
+
+MIGRATIONS = {1: _m1_baseline, 2: _m2_audit_hash}
 
 
 def now_iso():
@@ -24,6 +54,10 @@ class StoreError(Exception):
 
 class Store:
     def __init__(self, path=":memory:"):
+        existed = path != ":memory:" and os.path.exists(path) and os.path.getsize(path) > 0
+        self.path = path
+        self.schema_version, self.schema_warning = 0, ""
+        self.on_audit = None        # hivhato(dict): minden audit-bejegyzes masolata (a VictoriaLogsba kuldi: aiops.queue_audit)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
@@ -69,6 +103,37 @@ class Store:
             # a konzol ujraindulasa felbeszakitja a futo visszajatszast: ne maradjon orokre 'running'
             self.db.execute("UPDATE replays SET status='error', error='interrupted by a restart', done_ts=? WHERE status='running'", (now_iso(),))
             self.db.commit()
+            self._migrate(existed)
+            r = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+            self._audit_last = r["hash"] if r else ""
+
+    def _migrate(self, existed):
+        """A sema a kodban ismert verziora. Elotte (letezo, nem ures fajlnal) egy <db>.pre-v<N> masolat; egy tranzakcioban fut,
+        hibanal visszagordul es StoreError (a konzol nem indul). Ujabb adatbazis regebbi kodon: figyelmeztetes, de indul (lasd a szabalyt)."""
+        cur = self.db.execute("PRAGMA user_version").fetchone()[0]
+        if cur > SCHEMA_VERSION:
+            self.schema_warning = (f"database schema v{cur} is newer than this code (v{SCHEMA_VERSION}): running anyway, "
+                                   "migrations only add tables and columns")
+        elif cur < SCHEMA_VERSION:
+            if existed:
+                bak = f"{self.path}.pre-v{SCHEMA_VERSION}"
+                if not os.path.exists(bak):
+                    dst = sqlite3.connect(bak)
+                    try:
+                        self.db.backup(dst)
+                    finally:
+                        dst.close()
+            try:
+                self.db.execute("BEGIN IMMEDIATE")
+                for v in range(cur + 1, SCHEMA_VERSION + 1):
+                    MIGRATIONS[v](self.db)
+                    self.db.execute(f"PRAGMA user_version = {int(v)}")
+                self.db.commit()
+            except Exception as e:
+                self.db.rollback()
+                raise StoreError(f"schema migration v{cur} -> v{SCHEMA_VERSION} failed (rolled back): {type(e).__name__}: {e}") from e
+            cur = SCHEMA_VERSION
+        self.schema_version = cur
 
     # ---- konfig-verziok
     @staticmethod
@@ -331,9 +396,25 @@ class Store:
                                (SELECT key FROM nov_patterns ORDER BY last_seen DESC LIMIT -1 OFFSET ?)""", (max_patterns,))
             if findings_keep_iso:
                 self.db.execute("DELETE FROM nov_findings WHERE ts < ?", (findings_keep_iso,))
+            # A plafon folott elobb a lezart, aztan az info-szintu, vegul a legregebbi sulyos leletek esnek ki.
             self.db.execute("""DELETE FROM nov_findings WHERE id NOT IN
-                               (SELECT id FROM nov_findings ORDER BY id DESC LIMIT ?)""", (max_findings,))
+                               (SELECT id FROM nov_findings
+                                ORDER BY status='open' DESC,
+                                         level IN ('emerg','alert','crit','err','error','warning') DESC,
+                                         id DESC
+                                LIMIT ?)""", (max_findings,))
             self.db.commit()
+
+    def nov_autodismiss(self, before_iso, severe_levels):
+        """A `before_iso`-nal regebbi, nyitott, NEM sulyos leletek lezarasa (a rendszer zarja, az auditban latszik). -> sorok szama"""
+        lv = list(severe_levels)
+        with self.lock:
+            cur = self.db.execute("UPDATE nov_findings SET status='dismissed' WHERE status='open' AND ts < ? AND level NOT IN (%s)"
+                                  % ",".join("?" * len(lv)), [before_iso] + lv)
+            if cur.rowcount:
+                self._audit("system", "novelty.dismiss", f"{cur.rowcount} info finding(s) older than {before_iso} closed automatically")
+            self.db.commit()
+            return cur.rowcount
 
     # ---- supervisor (supervisor.py): futasok jelentesei. A konfig-verziozashoz nem tartozik.
     def sup_add_run(self, mode, model, status, secs, tokens, report, keep=200):
@@ -468,7 +549,15 @@ class Store:
         return self._replay(r) if r else None
 
     def _audit(self, actor, action, detail):
-        self.db.execute("INSERT INTO audit (ts, actor, action, detail) VALUES (?,?,?,?)", (now_iso(), actor, action, detail))
+        ts = now_iso()
+        h = audit_hash(self._audit_last, ts, actor, action, detail)
+        cur = self.db.execute("INSERT INTO audit (ts, actor, action, detail, hash) VALUES (?,?,?,?,?)", (ts, actor, action, detail, h))
+        self._audit_last = h
+        if self.on_audit is not None:
+            try:
+                self.on_audit({"audit_id": cur.lastrowid, "ts": ts, "actor": actor, "action": action, "detail": detail, "hash": h})
+            except Exception:  # noqa: BLE001 - a masolat hibaja nem allithatja meg az audit irasat
+                pass
         if time.monotonic() - getattr(self, "_audit_pruned", -1e9) >= 3600:      # a takaritas legfeljebb orankent fut
             self._audit_pruned = time.monotonic()
             cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=self.AUDIT_KEEP_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -486,6 +575,31 @@ class Store:
         with self.lock:
             self._audit(actor, action, detail)
             self.db.commit()
+
+    def audit_head(self):
+        """A lanc vege: {id, hash} (ures auditnal id 0) - ezt horgonyozzuk orankent a VictoriaLogsba."""
+        with self.lock:
+            r = self.db.execute("SELECT id, hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+        return {"id": r["id"], "hash": r["hash"]} if r else {"id": 0, "hash": ""}
+
+    def audit_has(self, aid, h):
+        with self.lock:
+            return self.db.execute("SELECT 1 FROM audit WHERE id=? AND hash=?", (int(aid), h)).fetchone() is not None
+
+    def audit_verify(self, last=None):
+        """A hash-lanc ellenorzese (az utolso `last` soron, vagy az egeszen). A legregebbi vizsgalt sor a kiindulas: annak hash-et
+        elfogadjuk (az ido szerinti forgatas a lanc elejet levagja), minden tovabbit ujraszamolunk. -> {ok, checked, first_id, last_id, broken}"""
+        with self.lock:
+            q = "SELECT id, ts, actor, action, detail, hash FROM audit"
+            rows = (self.db.execute(q + " ORDER BY id DESC LIMIT ?", (int(last),)).fetchall()[::-1] if last
+                    else self.db.execute(q + " ORDER BY id").fetchall())
+        broken, prev = [], None
+        for r in rows:
+            if prev is not None and audit_hash(prev, r["ts"], r["actor"], r["action"], r["detail"]) != r["hash"]:
+                broken.append(r["id"])
+            prev = r["hash"]
+        return {"ok": not broken, "checked": len(rows), "first_id": rows[0]["id"] if rows else 0,
+                "last_id": rows[-1]["id"] if rows else 0, "broken": broken[:20]}
 
     def audit_list(self, limit=100):
         with self.lock:

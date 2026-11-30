@@ -4,6 +4,19 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.46] - 2026-12-01
+
+### Database schema version and a tamper-evident audit log
+- **Why:** the console database had no schema version, so the first column change would have had no defined path for an old database or for going back to an older image; and the audit log lived in the same file, so anyone who could write the file could rewrite the audit without a trace.
+- **What changed:** the database now carries a schema version (`PRAGMA user_version`, now 2). At start a pending migration runs once, after a `console.db.pre-v<N>` copy next to the database, inside one transaction; if it fails it is rolled back and the console does not start. Migrations only add tables and columns, so the previous image keeps working with a newer database (it logs a warning). Every audit row now carries a hash of the previous row and its own content (existing rows are chained once by the migration). Each audit entry is also copied to VictoriaLogs (`pipeline:ai kind:audit`, through the secret filter), and the end of the chain is anchored there every hour (`kind:audit_anchor`). `GET /api/v1/audit/verify` (admin) checks the chain and that the recent anchors are still in the local audit. New metrics: `aiops_db_schema_version`, `aiops_audit_copies_total`, `aiops_audit_copy_queue`; `/status` shows the schema version.
+- **Trade-off:** this detects, it does not prevent: someone with root on the host can still change both the file and VictoriaLogs. The anchors cover only the VictoriaLogs retention (30 days); older history is protected only by the daily backups. The chain proves nothing about rows written before the migration. If VictoriaLogs is down, copies wait in memory (up to 10,000) and are lost on a restart; the local audit is unaffected.
+
+### Less noise from the novelty detector
+- **Why:** in four days the novelty detector filed about 124 findings a day and nobody could keep up: 74% of them were lines seen only once, five sources produced 69% of them (their messages carry movie titles, video IDs or integration names, so the same message looked new every time), 48 "errors" were single lines of Python tracebacks, and the store kept only the last 500 findings (about four days instead of the intended 30).
+- **What changed:** Python traceback frame lines (`File "…", line N`, `Traceback (most recent call last)`, …) are learned but no longer reported; the error header line still is. A new info or notice pattern becomes a finding only from 2 occurrences in the scan window. When one source has more than 5 new info patterns in a window, they become one summary finding with three examples (no noise rule or detector can be drafted from it). Warning and more severe patterns are always reported one by one. The store keeps up to 5000 findings and drops closed, then info ones first; open info findings close automatically after 7 days (logged in the audit).
+- **Effect:** replayed on the last 500 live findings: about 122 → 36 a day, of which about 28 are warnings or errors.
+- **Trade-off:** a new info line that occurs only once is no longer a finding (it is still learned, and the model input is unchanged). The thresholds are constants for now.
+
 ## [2.0.0-alpha.45] - 2026-11-30
 
 ### Prometheus metrics (`/metrics`)
