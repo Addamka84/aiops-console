@@ -2512,7 +2512,7 @@ AUDIT_LOCK = threading.Lock()
 AUDIT_OUT_MAX = 10000          # ennyi felett (tartos VictoriaLogs-kieses) a legregebbiek elvesznek a masolatbol (a helyi audit megvan)
 AUDIT_BATCH = 500
 AUDIT_ANCHOR_S = 3600
-_AUDIT_ANCHOR = {"last": 0.0, "hash": ""}
+_AUDIT_ANCHOR = {"last": None, "hash": ""}   # last: monoton ido; None = meg nem volt (a monoton ora a gep indulasatol szamol, nem 0-hoz hasonlitjuk)
 
 
 def queue_audit(ev):
@@ -2543,7 +2543,7 @@ def flush_audit(store):
         with AUDIT_LOCK:
             del AUDIT_OUT[:len(batch)]
         metrics.AUDIT_SHIPPED.inc(len(batch), outcome="ok")
-    if store is None or time.monotonic() - _AUDIT_ANCHOR["last"] < AUDIT_ANCHOR_S:
+    if store is None or (_AUDIT_ANCHOR["last"] is not None and time.monotonic() - _AUDIT_ANCHOR["last"] < AUDIT_ANCHOR_S):
         return
     try:
         head = store.audit_head()

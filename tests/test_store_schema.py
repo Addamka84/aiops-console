@@ -157,6 +157,15 @@ class AuditCopy(IsolatedTestCase):
         self.assertEqual(aiops.AUDIT_OUT, [])
         self.assertEqual([e["hash"] for e in sent if e["kind"] == "audit_anchor"], [self.s.audit_head()["hash"]])
 
+    def test_first_anchor_is_written_right_away_even_on_a_freshly_booted_host(self):
+        # the monotonic clock counts from boot: on a CI runner it can be well under an hour (alpha.46 tag build, 2026-12-01)
+        self.s.audit("admin", "a", "b")
+        sent = []
+        with mock.patch.object(aiops.time, "monotonic", return_value=5.0), \
+                mock.patch.object(aiops, "vl_insert", side_effect=lambda evs, timeout=None: sent.extend(evs)):
+            aiops.flush_audit(self.s)
+        self.assertEqual(len([e for e in sent if e["kind"] == "audit_anchor"]), 1)
+
     def test_vl_failure_keeps_the_queue_for_the_next_round(self):
         self.s.audit("admin", "a", "b")
         with mock.patch.object(aiops, "vl_insert", side_effect=OSError("down")):
@@ -171,9 +180,9 @@ class AuditCopy(IsolatedTestCase):
             aiops.flush_audit(self.s)
             self.s.audit("admin", "c", "d")
             aiops.flush_audit(self.s)                    # within the hour: no second anchor
-            aiops._AUDIT_ANCHOR["last"] = 0.0
+            aiops._AUDIT_ANCHOR["last"] -= aiops.AUDIT_ANCHOR_S + 1
             aiops.flush_audit(self.s)                    # an hour later, head moved: anchor
-            aiops._AUDIT_ANCHOR["last"] = 0.0
+            aiops._AUDIT_ANCHOR["last"] -= aiops.AUDIT_ANCHOR_S + 1
             aiops.flush_audit(self.s)                    # head did not move: none
         self.assertEqual(len(anchors), 2)
 
