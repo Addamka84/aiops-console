@@ -7,10 +7,10 @@
 import argparse
 import os
 import sys
-import threading
 
 import aiops
 import console
+import lifecycle
 import runtime
 from store import Store
 
@@ -33,8 +33,14 @@ def main():
     import uvicorn
     import noisemodel
     noisemodel.ADVISOR.attach(rt.store)
-    threading.Thread(target=aiops.service_loop, args=(rt.get_known, rt.store), daemon=True, name="aiops-worker").start()
-    uvicorn.run(console.create_app(rt), host="0.0.0.0", port=aiops.CFG["STATUS_PORT"], log_level="warning", access_log=False)
+    lifecycle.start(aiops.service_loop, "aiops-worker", args=(rt.get_known, rt.store))
+    try:
+        uvicorn.run(console.create_app(rt), host="0.0.0.0", port=aiops.CFG["STATUS_PORT"], log_level="warning", access_log=False)
+    finally:
+        # Az uvicorn SIGTERM/SIGINT-re rendben leall; utana a hatterszalak is (legfeljebb 10 mp, a Docker stop alapertelmezett ideje alatt).
+        left = lifecycle.stop_all(timeout=8)
+        if left:
+            aiops.log(f"leallas: meg futo szalak: {', '.join(left)}")
     return 0
 
 

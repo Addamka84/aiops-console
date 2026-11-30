@@ -13,9 +13,9 @@ percben egy osszefuggo, atfedes nelkuli ablakot dolgoz fel (a darabok vegei egym
 import datetime as dt
 import hashlib
 import re
-import time
 
 import aiops
+import lifecycle
 
 # (forras, szuro, hoszt-mezo, azonosito-mezo, szint-mezo)  - a collect() forrasaival egyezo szurok (az OPNsense zajos)
 SOURCES = (
@@ -295,13 +295,13 @@ def step(store, known, now=None):
 
 
 def run_loop(store, get_known, period_s=20):
-    """A sajat szal ciklusa (a service_loop inditja). A step() sajat hibait elnyeli."""
-    while True:
+    """A sajat szal ciklusa (a service_loop inditja). A step() sajat hibait elnyeli. Leall: lifecycle.stop_all()."""
+    while not lifecycle.stopping():
         try:
             step(store, get_known())
         except Exception as e:  # noqa: BLE001
             aiops.log(f"ujdonsag-ciklus hiba: {type(e).__name__}: {e}", key="novelty_loop")
-        time.sleep(period_s)
+        lifecycle.sleep(period_s)
 
 
 def status(store):

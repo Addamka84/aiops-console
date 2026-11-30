@@ -139,7 +139,7 @@ class AlertTextSymptom(IsolatedTestCase):
 class Wiring(IsolatedTestCase):
     def test_run_job_calls_guard(self):
         import inspect
-        self.assertIn("guard_monitor_hosts(issues, rows, raw, TOPOLOGY)", inspect.getsource(aiops.run_job))
+        self.assertIn("guard_monitor_hosts(issues, rows, raw, TOPOLOGY)", inspect.getsource(aiops._run_job))   # run_job is the measuring wrapper (P1/4)
 
 
 if __name__ == "__main__":

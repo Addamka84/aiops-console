@@ -28,7 +28,7 @@ WATCHED = {
     "supervisor": ("STATE", "GET_KNOWN"),
 }
 QUEUES = {"aiops": ("COMMANDS", "DETECTOR_HITS")}
-EVENTS = {"aiops": ("WAKE",), "supervisor": ("RUN_NOW",)}
+EVENTS = {"aiops": ("WAKE",), "supervisor": ("RUN_NOW",), "lifecycle": ("STOP",)}
 
 
 def _copy(v):

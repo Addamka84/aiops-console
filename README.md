@@ -71,6 +71,9 @@ All screenshots come from the [demo environment](demo/README.md): synthetic even
   A noise rule or snooze that matches any of them is rejected, whether it is typed by hand, proposed by the Supervisor or approved later.
 - **It watches itself**: every `HEARTBEAT_S` seconds (default 300) it writes a `pipeline:ai kind:heartbeat` event (with `llm_up`, queue length, version)
   so an alert rule can notice a dead service or an LLM that has been unreachable for a day. `GET /api/v1/health` is open for external monitors.
+- **Metrics**: `GET /metrics` (the metrics-only token or a read token, Prometheus text format) exposes the queue length, job results and durations, model calls, latency
+  and tokens, guard interventions, alert suppression by reason, notifications, VictoriaLogs requests, rule-sync state and console HTTP requests.
+  Label values come from closed lists (no alert text, host names or URLs), and every metric has a series cap, so a bug cannot blow up the metric store.
 - **Secrets stay in environment variables** (tokens, webhook URL); they are never written to the config store and the API never returns them.
 
 - **Auto AI Supervisor (v2.0-alpha, off by default)**: a periodic, **read-only** review of the service state (alerts, incidents, detectors, novelty findings,
@@ -109,7 +112,8 @@ Interactive API docs: `http://<host>:8095/docs`.
 Three roles, each with the rights of the ones below it: **read** (`CONSOLE_READ_TOKEN`: read, test, create proposals), **operator**
 (`CONSOLE_OPERATOR_TOKEN`, optional: incident state / notes / feedback, replays, maintenance windows, dismissing findings, a manual digest)
 and **admin** (`CONSOLE_ADMIN_TOKEN`: everything, including config writes, approvals, rule sync, the supervisor and the audit log).
-Endpoints marked (operator) below accept an operator or admin token.
+Endpoints marked (operator) below accept an operator or admin token. A fourth, optional token, `CONSOLE_METRICS_TOKEN`, has no role:
+it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot read the API or file proposals.
 
 | | |
 |---|---|

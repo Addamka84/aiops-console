@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 
 import aiops
+import lifecycle
 import rules
 
 _LOCK = threading.Lock()          # egyszerre egy kiadas
@@ -88,7 +89,7 @@ def vm_groups():
 
 def verify(expected, timeout_s):
     """A reload utan: a vmalert a vart csoportokat tartalmazza (expected = {csoport: [szabaly]}; None = csak a reload sikeressege szamit),
-    a reload sikeres volt, es egy szabaly sem 'err' allapotu. -> (ok, uzenet)"""
+    a reload sikeres volt, es egy szabaly sem 'err' allapotu. -> (ok, uzenet); ok=None: leallitas szakitotta meg (nincs eredmeny)."""
     t0 = time.monotonic()
     last = "no answer from vmalert"
     while True:
@@ -113,7 +114,8 @@ def verify(expected, timeout_s):
             last = f"vmalert not reachable ({type(e).__name__})"
         if elapsed >= timeout_s:
             return False, last
-        time.sleep(POLL_S)
+        if lifecycle.sleep(POLL_S):
+            return None, "shutdown during verification"
 
 
 # ---------------------------------------------------------------- fajl
@@ -217,6 +219,8 @@ def apply(doc, rev, force=False):
             ok, why = False, f"vmalert reload failed ({type(e).__name__}: {e})"
         if ok:
             return _set("ok", f"revision {rev} applied ({out['rules']} rule(s))", rev=rev, applied_rev=rev, rules=out["rules"])
+        if ok is None:   # leallitas: nem allitjuk vissza a regi fajlt (a kiadas lehet, hogy sikerult), csak jelezzuk
+            return _set("error", f"revision {rev}: file written and vmalert reloaded, {why}; not verified", rev=rev)
         restored = ""
         try:
             _write(path, old)
@@ -237,15 +241,15 @@ def kick(store, force=False):
         t = _worker["thread"]
         if t is not None and t.is_alive():
             return
-        t = threading.Thread(target=_run, args=(store,), daemon=True, name="rules-sync")
-        _worker["thread"] = t
-        t.start()
+        if lifecycle.stopping():
+            return
+        _worker["thread"] = lifecycle.start(_run, "rules-sync", args=(store,))
 
 
 def _run(store):
     while True:
         with _kick_lock:
-            if not _worker["again"]:
+            if not _worker["again"] or lifecycle.stopping():
                 _worker["thread"] = None
                 return
             _worker["again"], force, _worker["force"] = False, _worker["force"], False

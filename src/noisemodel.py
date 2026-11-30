@@ -14,6 +14,8 @@ import re
 import threading
 import time
 
+import lifecycle
+
 IMPORTANT = {"emerg", "alert", "crit", "critical", "err", "error"}   # a naplo-szintek es az ingest-szintek (critical) is
 TOK = re.compile(r"[a-z][a-z0-9_\-]{1,}")
 MIN_NOISE, MIN_IMPORTANT = 200, 50     # ennel kevesebb tanitopeldanal nincs modell (a kuszob nem lenne megbizhato)
@@ -151,7 +153,11 @@ class Advisor:
             if self._training or not stale or now - self._last_try < MIN_RETRAIN_S:
                 return
             self._training, self._last_try = True, now
-        threading.Thread(target=self._train, args=(rev,), daemon=True, name="noise-advisor").start()
+        if lifecycle.stopping():
+            with self._lock:
+                self._training = False
+            return
+        lifecycle.start(self._train, "noise-advisor", args=(rev,))
 
     def _train(self, rev):
         try:

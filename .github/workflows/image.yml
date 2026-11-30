@@ -16,8 +16,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
       - run: pip install -r requirements-dev.txt
@@ -28,11 +28,11 @@ jobs:
   quality:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - run: pip install -r requirements-dev.txt ruff==0.17.5 pip-audit==2.10.1 coverage==7.17.3
@@ -68,7 +68,7 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: build
         run: docker build -t aiops-console:ci .
       - name: smoke test (starts read-only, health answers, version matches the code, runs as non-root)
@@ -95,7 +95,7 @@ jobs:
         name: image scan (Trivy, HIGH/CRITICAL with a fix)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivyignore:/work/.trivyignore:ro" \
-            aquasec/trivy:0.76.2 image --ignorefile /work/.trivyignore \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --ignorefile /work/.trivyignore \
             --severity HIGH,CRITICAL --ignore-unfixed --no-progress --exit-code 1 aiops-console:ci
       - name: summary
         if: always()
@@ -109,13 +109,14 @@ jobs:
     permissions:
       contents: write   # the GitHub Release
       packages: write
+      id-token: write   # keyless signing (cosign / Sigstore)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # before anything is pushed: a tag without a CHANGELOG.md entry stops here (the test job checks it too)
       - name: release notes from CHANGELOG.md
         run: python3 tools/release_notes.py "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/release-notes.md"
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -130,12 +131,33 @@ jobs:
           else
             printf 'tags=%s:%s,%s:latest\n' "$image" "$GITHUB_REF_NAME" "$image" >> "$GITHUB_OUTPUT"
           fi
-      - uses: docker/build-push-action@v6
+      # Supply chain: an SBOM and full build provenance are attached to the image as attestations.
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           push: true
           platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
+          sbom: true
+          provenance: mode=max
+      # Keyless signature (Sigstore): the certificate names this workflow and tag; no key to store or rotate.
+      # The signature is made on the digest, so every tag of this push is covered. The entry lands in the public Rekor log.
+      - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      - name: sign and verify the image
+        env:
+          REF: ${{ steps.meta.outputs.image }}@${{ steps.build.outputs.digest }}
+          IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+        run: |
+          cosign sign --yes "$REF"
+          cosign verify "$REF" --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          {
+            echo "### Signed image"
+            echo "\`$REF\`"
+            echo
+            echo "Verify: \`cosign verify $REF --certificate-identity $IDENTITY --certificate-oidc-issuer https://token.actions.githubusercontent.com\`"
+          } >> "$GITHUB_STEP_SUMMARY"
       # after the image is in GHCR; a re-run updates the notes of an existing release instead of failing
       - name: GitHub Release
         env:

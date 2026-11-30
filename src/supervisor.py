@@ -17,8 +17,11 @@ import time
 
 import aiops
 import detectors
+import lifecycle
+import metrics
 
 RUN_NOW = threading.Event()       # a konzol "Run now" parancsa felebreszti a ciklust
+lifecycle.on_stop(RUN_NOW)
 RUN_LOCK = threading.Lock()       # egyszerre egy futas
 STATE = {"running": False}
 MAX_FINDINGS = 12
@@ -966,6 +969,7 @@ def run_once(store, now=None, model=None):
         status = "error" if sts == {"error"} else "ok" if sts <= {"ok"} else "budget" if sts <= {"ok", "budget"} else "partial"
         if not tasks:
             status = "ok"
+        metrics.SUPERVISOR_RUNS.inc(status=status)
         errs = [f"{n}: {t['error']}" for n, t in tasks.items() if t["status"] == "error"]
         summary = " ".join(summaries) or ("No task ran." if not tasks else "")
         if errs:
@@ -1007,8 +1011,8 @@ def request_run():
 
 
 def run_loop(store):
-    """A sajat szal ciklusa (a service_loop inditja). 'off' modban csak vár, modellt nem hiv."""
-    while True:
+    """A sajat szal ciklusa (a service_loop inditja). 'off' modban csak vár, modellt nem hiv. Leall: lifecycle.stop_all()."""
+    while not lifecycle.stopping():
         try:
             if aiops.CFG["SUPERVISOR_MODE"] == "off":
                 RUN_NOW.clear()

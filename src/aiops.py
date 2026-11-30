@@ -16,6 +16,7 @@ Onallo hasznalat (fajl-alapu known.json, KNOWN_FILE):
   python3 aiops.py --once digest [--hours 24] [--dry-run]  # egy osszefoglalo most
 """
 import argparse
+import contextlib
 import datetime as dt
 import http.client
 import json
@@ -29,6 +30,8 @@ import urllib.parse
 import urllib.request
 
 import ingest
+import lifecycle
+import metrics
 import regex_guard
 from redact import redact, redact_obj
 
@@ -118,13 +121,14 @@ CFG = {
     "RULES_SYNC": os.environ.get("RULES_SYNC", "off"),                           # on | off
     "RULES_SYNC_TIMEOUT_S": _env_int("RULES_SYNC_TIMEOUT_S", 40),                # mp: a reload utani ellenorzes idokerete
 }
-__version__ = "2.0.0-alpha.44"
+__version__ = "2.0.0-alpha.45"
 # A kornyezeti valtozokbol szarmazo alapertekek (a konzolbol szerkesztett felulirasok ezekre rakodnak ra).
 ENV_CFG = {k: (list(v) if isinstance(v, list) else v) for k, v in CFG.items()}
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS = queue.Queue()
 WAKE = threading.Event()  # a parancs azonnal felebreszti a ciklust
+lifecycle.on_stop(WAKE)
 DETECTORS = []          # a kezelofeluletrol szerkesztett detektorok (detectors.full() alakban; a runtime allitja)
 DETECTOR_STATUS = {}    # detektor-id -> {last_eval, last_hits, last_fired, error}
 DETECTOR_HITS = queue.Queue(maxsize=500)  # a detektor-szal talalatai a fo ciklusnak
@@ -206,6 +210,21 @@ def iso(t):
 
 # ---------------------------------------------------------------- VictoriaLogs
 
+@contextlib.contextmanager
+def _vl_measured(op):
+    """Egy VictoriaLogs-keres merese (aiops_vl_requests_total, aiops_vl_request_duration_seconds); a hibat tovabbadja."""
+    t0 = time.monotonic()
+    try:
+        yield
+    except BaseException:
+        metrics.VL_REQUESTS.inc(op=op, outcome="error")
+        raise
+    else:
+        metrics.VL_REQUESTS.inc(op=op, outcome="ok")
+    finally:
+        metrics.VL_DURATION.observe(time.monotonic() - t0, op=op)
+
+
 def vl_query(q, timeout=None, start=None, end=None, max_bytes=None):
     """LogsQL lekerdezes. start/end (datetime): a VictoriaLogs-oldali idokorlat (a lekerdezes szovegetol fuggetlenul is korlatoz);
     max_bytes: a valasz felso merete (tullepeskor ValueError, a valasz nem kerul teljesen a memoriaba)."""
@@ -215,7 +234,7 @@ def vl_query(q, timeout=None, start=None, end=None, max_bytes=None):
     if end is not None:
         args["end"] = iso(end)
     req = urllib.request.Request(CFG["VL_URL"] + "/select/logsql/query", data=urllib.parse.urlencode(args).encode())
-    with urllib.request.urlopen(req, timeout=timeout or CFG["VL_TIMEOUT"]) as r:
+    with _vl_measured("query"), urllib.request.urlopen(req, timeout=timeout or CFG["VL_TIMEOUT"]) as r:
         raw = r.read() if max_bytes is None else r.read(max_bytes + 1)
     if max_bytes is not None and len(raw) > max_bytes:
         raise ValueError(f"VictoriaLogs response larger than {max_bytes} bytes")
@@ -230,7 +249,7 @@ def vl_stats_range(query, t_from, t_to, step, timeout=None):
     """VictoriaLogs stats_query_range -> [{'metric': {...}, 'values': [[unix_ts, n], ...]}]"""
     data = urllib.parse.urlencode({"query": query, "start": iso(t_from), "end": iso(t_to), "step": step}).encode()
     req = urllib.request.Request(CFG["VL_URL"] + "/select/logsql/stats_query_range", data=data)
-    with urllib.request.urlopen(req, timeout=timeout or CFG["VL_TIMEOUT"]) as r:
+    with _vl_measured("query"), urllib.request.urlopen(req, timeout=timeout or CFG["VL_TIMEOUT"]) as r:
         body = json.loads(r.read().decode("utf-8", "replace"))
     if body.get("status") != "success":
         raise ValueError(f"stats_query_range: {str(body)[:200]}")
@@ -312,7 +331,7 @@ def vl_insert(events, timeout=None):
     lines = "\n".join(json.dumps(e, ensure_ascii=False) for e in events).encode("utf-8")
     qs = urllib.parse.urlencode({"_stream_fields": "pipeline,kind", "_msg_field": "_msg", "_time_field": "_time"})
     req = urllib.request.Request(CFG["VL_URL"] + "/insert/jsonline?" + qs, data=lines, headers={"Content-Type": "application/stream+json"})
-    with urllib.request.urlopen(req, timeout=timeout or CFG["VL_TIMEOUT"]) as r:
+    with _vl_measured("insert"), urllib.request.urlopen(req, timeout=timeout or CFG["VL_TIMEOUT"]) as r:
         r.read()
 
 
@@ -1112,7 +1131,26 @@ class EndpointPool:
 
 def ollama_chat(ep_url, system, user, model=None):
     """A modell hivasa; az API-tipus (CFG LLM_API) szerint Ollama vagy OpenAI-kompatibilis. Mindkettonel Ollama-alaku valasz:
-    {"message": {"content": ...}, "prompt_eval_count": n, "eval_count": n}. A model (visszajatszasnal) felulirja a CFG MODEL-t."""
+    {"message": {"content": ...}, "prompt_eval_count": n, "eval_count": n}. A model (visszajatszasnal) felulirja a CFG MODEL-t.
+    Minden hivas merve: aiops_llm_requests_total / _request_duration_seconds / _tokens_total (cimke: a modell neve, URL nem)."""
+    name = model or CFG["MODEL"]
+    t0 = time.monotonic()
+    try:
+        resp = _chat(ep_url, system, user, model)
+    except Exception:
+        metrics.LLM_REQUESTS.inc(model=name, outcome="error")
+        raise
+    finally:
+        metrics.LLM_DURATION.observe(time.monotonic() - t0, model=name)
+    metrics.LLM_REQUESTS.inc(model=name, outcome="ok")
+    for direction, field in (("prompt", "prompt_eval_count"), ("output", "eval_count")):
+        v = resp.get(field) if isinstance(resp, dict) else None
+        if isinstance(v, int) and v > 0:
+            metrics.LLM_TOKENS.inc(v, model=name, direction=direction)
+    return resp
+
+
+def _chat(ep_url, system, user, model=None):
     if CFG["LLM_API"] == "openai":
         return _openai_chat(ep_url, system, user, model)
     body = json.dumps({
@@ -1352,6 +1390,21 @@ class ReplayError(Exception):
 
 
 def run_job(job, known, pool, dry_run=False, model=None, replay=False):
+    """Egy munka lefuttatasa (lasd _run_job). Az eles munkak merve: aiops_jobs_total, aiops_job_duration_seconds;
+    a visszajatszas (replay) nem kerul a metrikakba."""
+    if replay:
+        return _run_job(job, known, pool, dry_run, model, replay)
+    kind, outcome, t0 = job.get("kind", ""), "error", time.monotonic()
+    try:
+        res = _run_job(job, known, pool, dry_run, model, replay)
+        outcome = res
+        return "done" if res == "skipped" else res
+    finally:
+        metrics.JOBS.inc(kind=kind, outcome=outcome)
+        metrics.JOB_DURATION.observe(time.monotonic() - t0, kind=kind)
+
+
+def _run_job(job, known, pool, dry_run=False, model=None, replay=False):
     """Egy munka lefuttatasa. -> 'done' | 'retry' (nincs vegpont / hiba) | 'dropped'.
     replay=True (visszajatszas): nincs tarba iras, ertesites, STATUS; az eredmeny (dict) a visszateresi ertek, hiba eseten ReplayError.
     model: a CFG MODEL helyett ez a modell (a pool-t is ezzel kell letrehozni)."""
@@ -1371,7 +1424,7 @@ def run_job(job, known, pool, dry_run=False, model=None, replay=False):
             except OSError as e:
                 log(f"VictoriaLogs iras sikertelen: {e}", key="vl_insert")
         STATUS["last_skipped_incident"] = {"at": iso(utcnow()), "alert": job.get("alert_text", ""), "reason": reason}
-        return "done"
+        return "skipped"
     ep = pool.pick()
     if ep is None:
         if replay:
@@ -1429,27 +1482,34 @@ def run_job(job, known, pool, dry_run=False, model=None, replay=False):
     issues, ungrounded = ground_issues(issues, user)
     issues, _ = guard_cause(issues, user)
     issues, guard_notes = guard_severity(issues, user, evidence, vocabulary(known), detector_cap(job), thin_cap(job, evidence, stats))
+    guard_counts = {"known_filter": len(dropped), "grounding": ungrounded, "severity": len(guard_notes)}
     changed = any("->" in n for n in guard_notes)          # a guard_severity atirt-e sulyossagot
     rows = timed_rows(known, raw)
     if job["kind"] != "incident":                          # incidensnel a guard_severity err-szabalya mar ervenyes
         issues, level_notes = guard_digest_level(issues, rows, raw.get("c") or [])
         guard_notes += level_notes
+        guard_counts["digest_level"] = len(level_notes)
         changed = changed or bool(level_notes)
     issues, stale_notes = guard_stale(issues, rows, t_to)
     guard_notes += stale_notes
+    guard_counts["stale"] = len(stale_notes)
     changed = changed or bool(stale_notes)
     issues, res_notes = guard_resolved(issues, rows, raw.get("c") or [])
     guard_notes += res_notes
+    guard_counts["resolved"] = len(res_notes)
     changed = changed or bool(res_notes)
     issues, burst_notes = guard_burst(issues, rows, raw.get("c") or [])
     guard_notes += burst_notes
+    guard_counts["burst"] = len(burst_notes)
     changed = changed or bool(burst_notes)
     issues, mon_notes = guard_monitor_hosts(issues, rows, raw, TOPOLOGY)
     guard_notes += mon_notes
+    guard_counts["monitor_hosts"] = len(mon_notes)
     side, summary_in = [], out["summary"]
     if job["kind"] == "incident":
         issues, side, summary_in, focus_notes = guard_focus(issues, incident_anchors(job, evidence), summary_in)
         guard_notes += focus_notes
+        guard_counts["focus"] = len(focus_notes)
     result = {
         "kind": job["kind"], "model": model or CFG["MODEL"], "endpoint": ep["url"], "window": f"{iso(t_from)}..{iso(t_to)}",
         "summary": consistent_summary(summary_in, issues, dropped, [ki["match_output"] for ki in known.issues],
@@ -1459,6 +1519,12 @@ def run_job(job, known, pool, dry_run=False, model=None, replay=False):
     }
     if guard_notes:
         result["summary"] = f"[guard: {'; '.join(guard_notes)}] {result['summary']}"
+    if not replay:
+        for g, cnt in guard_counts.items():
+            if cnt:
+                metrics.GUARD_INTERVENTIONS.inc(cnt, guard=g)
+        for i in issues:
+            metrics.ISSUES.inc(kind=job["kind"], severity=i.get("severity") or "low")
     if job["kind"] == "incident":
         result["alert"] = redact(job.get("alert_text", ""))
         result["alert_key"] = job.get("key", "")
@@ -2027,12 +2093,15 @@ def send_notification(payload):
             with urllib.request.urlopen(req, timeout=CFG["NOTIFY_TIMEOUT"]) as r:
                 r.read()
             STATUS["last_notify"] = {"ok": True, "at": iso(utcnow()), "kind": payload.get("kind")}
+            metrics.NOTIFICATIONS.inc(kind=payload.get("kind") or "", outcome="ok")
             log(f"ertesites elkuldve (HA webhook): {payload.get('kind')} / {payload.get('severity')}")
             return True
         except Exception as e:  # noqa: BLE001 - az ertesites hibaja nem erintheti a munkat
             err = e
-            time.sleep(1)
+            if lifecycle.sleep(1):
+                break
     STATUS["last_notify"] = {"ok": False, "at": iso(utcnow()), "kind": payload.get("kind"), "error": type(err).__name__}
+    metrics.NOTIFICATIONS.inc(kind=payload.get("kind") or "", outcome="error")
     log(f"ertesites sikertelen: {type(err).__name__}: {err}", key="notify_fail")
     return False
 
@@ -2230,33 +2299,40 @@ def poll_incidents(state, now, known=None):
         if t > last:
             last = t
         state["last_alert_ts"] = iso_us(last)
+        metrics.ALERTS_RECEIVED.inc()
         key = f"{r.get('alertname', '')}|{r.get('alert_root', '')}"
         if alerts_log_only(r.get("alerts", "")):             # 'notify: none' szabaly: a riasztas mar a tarban van (appname:alert), triazs nincs
             STATUS["log_only_alerts"] = STATUS.get("log_only_alerts", 0) + 1
+            metrics.ALERTS_SUPPRESSED.inc(reason="log_only")
             log(f"riasztas csak naplozva (notify: none): {key}", key=("log_only", key))
             continue
         ki = known.alert_issue(r.get("_msg", "")) if known is not None else None
         if ki is not None:                                    # ismert ugy (match_alert): nincs incidens, es a korrelacioba sem kerul be
             STATUS["known_issue_alerts"] = STATUS.get("known_issue_alerts", 0) + 1
+            metrics.ALERTS_SUPPRESSED.inc(reason="known_issue")
             log(f"riasztas ismert ugy ({ki['id']}): csak naplozva, nincs incidens: {key}", key=("known_alert", key))
             continue
         mw = in_maintenance(r.get("_msg", ""), alert_labels(r.get("alerts", ""), r.get("alertname", "")))
         if mw is not None:                                    # karbantartasi ablak: nincs incidens, nincs korrelacio
             STATUS["maintenance_suppressed"] = STATUS.get("maintenance_suppressed", 0) + 1
+            metrics.ALERTS_SUPPRESSED.inc(reason="maintenance")
             log(f"riasztas karbantartasi ablakban ({mw['id']}): csak naplozva, nincs incidens: {key}", key=("maint_alert", key))
             continue
         firings = note_firing(state, key)                     # minden tuzeles szamit (a 30 perces szuneteltetes alatt is): ebbol latszik a flapping
         last_seen = state["recent_alert_keys"].get(key, 0)   # (nem 'last': az az utolso esemeny ideje, kulon valtozo kell)
         if time.time() - last_seen < 1800:
+            metrics.ALERTS_SUPPRESSED.inc(reason="repeat")
             continue  # ugyanaz a riasztas 30 percen belul: nem triazsoljuk ujra
         state["incident_times"] = [t for t in state["incident_times"] if time.time() - t < 3600]
         if len(state["incident_times"]) >= CFG["MAX_INCIDENTS_PER_HOUR"]:
             log("incidens-korlat elerve (ora), a tobbi kimarad", key="incident_cap")
+            metrics.ALERTS_SUPPRESSED.inc(reason="incident_cap")
             continue
         labels = alert_labels(r.get("alerts", ""), r.get("alertname", ""))
         suppress, note = flap_decision(firings, labels, time.time() - last_seen)
         if suppress:
             STATUS["flapping_suppressed"] = STATUS.get("flapping_suppressed", 0) + 1
+            metrics.ALERTS_SUPPRESSED.inc(reason="flapping")
             log(f"flapping riasztas kihagyva ({firings} tuzeles / {CFG['FLAP_WINDOW_H']} ora): {key}")
             try:
                 vl_insert([{"_time": iso(utcnow()), "pipeline": "ai", "kind": "alert_flapping", "alert_key": key, "firings": str(firings),
@@ -2303,6 +2379,7 @@ def _make_incident_job(state, now, items):
     state["incident_times"] = [t for t in state.get("incident_times", []) if time.time() - t < 3600]
     state["incident_times"].append(time.time())
     state["pending"].append(job)
+    metrics.INCIDENTS.inc(correlated="true" if len(items) > 1 else "false")
     log(f"incidens utemezve: {first['key']} ({len(items)} riasztas)")
 
 
@@ -2387,6 +2464,7 @@ def expire_jobs(state):
         ttl = CFG["DIGEST_JOB_TTL_S"] if j["kind"] == "digest" else CFG["INCIDENT_JOB_TTL_S"]
         if time.time() - j["created"] > ttl:
             log(f"lejart munka eldobva: {j['kind']} {j.get('key', '')}")
+            metrics.JOBS.inc(kind=j["kind"], outcome="expired")
         else:
             keep.append(j)
     state["pending"] = keep
@@ -2419,13 +2497,13 @@ def endpoint_check_tick():
 
 
 def endpoint_check_loop():
-    """Sajat szal: minden LLM-vegpont elerhetosegi proba az ENDPOINT_CHECK_S szerint, modellhivas nelkul (az idokoz valtozasat <= 5 mp keses mellett veszi fel)."""
-    while True:
+    """Sajat szal: minden LLM-vegpont elerhetosegi proba az ENDPOINT_CHECK_S szerint, modellhivas nelkul (az idokoz valtozasat <= 5 mp keses mellett veszi fel). Leall: lifecycle.stop_all()."""
+    while not lifecycle.stopping():
         try:
             endpoint_check_tick()
         except Exception as e:  # noqa: BLE001 - a szal nem halhat meg
             log(f"vegpont-ellenorzes hiba: {type(e).__name__}: {e}", key="ep_check")
-        time.sleep(5)
+        lifecycle.sleep(5)
 
 
 def send_heartbeat(pool, state):
@@ -2463,25 +2541,26 @@ def handle_commands(state):
 
 def service_loop(get_known, store=None):
     """get_known: hivhato, ami az aktualis Known-t adja (a konfig valtozasat a konzol utan azonnal felveszi).
-    store: a konfig-tar; ha van, az ujdonsag-eszlelo (novelty.py) is fut, es a napi osszefoglalo bemenete kap egy szakaszt."""
+    store: a konfig-tar; ha van, az ujdonsag-eszlelo (novelty.py) is fut, es a napi osszefoglalo bemenete kap egy szakaszt.
+    Leall (a mellekszalakkal egyutt): lifecycle.stop_all()."""
     global DIGEST_EXTRAS, POOL
     pool, pool_key = None, None
     state = load_state()
-    threading.Thread(target=endpoint_check_loop, daemon=True, name="endpoint-check").start()
+    lifecycle.start(endpoint_check_loop, "endpoint-check")
     if store is not None:
         import novelty  # kesve: a novelty az aiops-ot importalja
         DIGEST_EXTRAS = lambda t_from, t_to: novelty.digest_lines(store, t_from, t_to)  # noqa: E731
         # Sajat szal: az elozmeny-feltoltes lassu VictoriaLogs-lekerdezesei ne tartsak fel az incidenseket, a digestet, az eletjelet.
-        threading.Thread(target=novelty.run_loop, args=(store, get_known), daemon=True, name="novelty").start()
+        lifecycle.start(novelty.run_loop, "novelty", args=(store, get_known))
         import detectors
-        threading.Thread(target=detectors.run_loop, daemon=True, name="detectors").start()
+        lifecycle.start(detectors.run_loop, "detectors")
         import supervisor
         supervisor.GET_KNOWN = get_known
-        threading.Thread(target=supervisor.run_loop, args=(store,), daemon=True, name="supervisor").start()
+        lifecycle.start(supervisor.run_loop, "supervisor", args=(store,))
     log(f"aiops indul: modell {CFG['MODEL']}, vegpontok {CFG['OLLAMA_URLS']}, osszefoglalo {CFG['DIGEST_UTC']} UTC")
     last_poll = 0.0
     last_hb = None
-    while True:
+    while not lifecycle.stopping():
         try:
             known = get_known()
             key = (tuple(CFG["OLLAMA_URLS"]), CFG["MODEL"])
@@ -2514,6 +2593,11 @@ def service_loop(get_known, store=None):
             log(f"varatlan hiba: {type(e).__name__}: {e}", key="loop_error")
         WAKE.wait(CFG["LOOP_S"])
         WAKE.clear()
+    try:
+        save_state(state)
+    except Exception as e:  # noqa: BLE001
+        log(f"allapot mentese leallaskor sikertelen: {type(e).__name__}: {e}", key="loop_error")
+    log("aiops leall")
 
 
 def run_once(what, known, hours=24, dry_run=False):

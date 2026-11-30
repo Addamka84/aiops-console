@@ -12,9 +12,9 @@ akciot. Visszateszt: ugyanaz a szuro a mult napjaira (nem atfedo ablakok), a hat
 """
 import datetime as dt
 import re
-import time
 
 import aiops
+import lifecycle
 
 MODES = ("count", "absent")
 ACTIONS = ("triage", "direct", "none")
@@ -204,14 +204,14 @@ def run_once(now=None):
 
 
 def run_loop():
-    """A sajat szal ciklusa (a service_loop inditja)."""
-    while True:
+    """A sajat szal ciklusa (a service_loop inditja). Leall: lifecycle.stop_all()."""
+    while not lifecycle.stopping():
         try:
             if aiops.CFG["DETECTOR_MODE"] == "on":
                 run_once()
         except Exception as e:  # noqa: BLE001
             aiops.log(f"detektor-ciklus hiba: {type(e).__name__}: {e}", key="det_loop")
-        time.sleep(max(30, aiops.CFG["DETECTOR_INTERVAL_S"]))
+        lifecycle.sleep(max(30, aiops.CFG["DETECTOR_INTERVAL_S"]))
 
 
 def describe(d, group, hits):

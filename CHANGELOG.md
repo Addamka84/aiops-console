@@ -4,6 +4,23 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.45] - 2026-11-30
+
+### Prometheus metrics (`/metrics`)
+- **Why:** the console only reported itself through a status page and an hourly heartbeat, so its behaviour could not be graphed or alerted on: how long the queue gets, how slow and how reliable the model is, how often the guards correct it, how many alerts become incidents.
+- **What changed:** a small dependency-free `metrics` module (counter, gauge, histogram; Prometheus text format 0.0.4) and `GET /metrics`. A new optional `CONSOLE_METRICS_TOKEN` opens only this endpoint, so a scraper does not need the read token (which can also file proposals); a read token works too. Measured: job attempts by result (`done`, `retry`, `skipped`, `expired`, `error`) and duration; model calls by model and outcome, their duration and tokens; guard interventions per guard; issues by severity; firing alerts received and suppressed by reason (`log_only`, `known_issue`, `maintenance`, `repeat`, `incident_cap`, `flapping`); incidents (correlated or not); notifications; VictoriaLogs requests and duration; supervisor runs; console HTTP requests by route template. Queue length, LLM endpoint states (counts only), rule-sync state and revisions, running threads and the version are read at scrape time. Replays are not counted.
+- **Trade-off:** counters start from zero at every restart (normal for Prometheus, `rate()` handles it). Label values come from closed lists and every metric has a series cap; anything else is counted as `other`, so a new kind of value shows up as `other` until it is added to the list. Nothing collects the metrics yet: the lab needs a scraper (VictoriaMetrics, planned).
+
+### Stoppable background threads and an orderly shutdown
+- **Why:** the eight background threads (worker, endpoint check, novelty, detectors, supervisor, rule sync, noise advisor, replay) had no way to stop. A container stop killed them mid-step, and tests could only wait for them to run out.
+- **What changed:** a small `lifecycle` module starts and tracks these threads. Every loop waits on a shared stop signal instead of sleeping, so `lifecycle.stop_all()` ends them at once and joins them with a time limit. When the web server stops (SIGTERM from `docker stop`), the service now stops its threads and saves its queue state before exiting (at most 8 s, inside Docker's default 10 s). A rule sync interrupted by shutdown is reported as not verified and is **not** rolled back, since the new file may already be live.
+- **Trade-off:** a step that is already running (a model call, a VictoriaLogs query) is not cut short. If it takes longer than the time limit, the thread is left to the process exit, as before, and its name is logged.
+
+### Signed images with an SBOM, pinned build inputs
+- **Why:** a published image could not be traced back to the commit and workflow that built it, and the CI followed moving tags (`actions/checkout@v4`, `trivy:0.76.2`, `python:3.13.18-slim`), so a changed upstream action or image would have entered the build unnoticed.
+- **What changed:** the release image carries an SBOM and full build provenance as attestations, and is signed keyless with cosign (Sigstore); the job verifies the signature right after signing and prints the `cosign verify` command in the run summary. Every action is pinned to a commit SHA, the base and Trivy images to a digest. Dependabot proposes weekly, grouped updates for actions, pip and the base image.
+- **Trade-off:** nothing checks the signature at deploy time yet (Portainer does not), so today it is evidence, not a gate. The signing entry is public in the Rekor transparency log (the repository is public anyway). With attestations the tag points to an index that also lists an `unknown/unknown` entry; some tools show it as an extra platform. The Trivy image pin in the workflow's `run` line is not seen by Dependabot and has to be raised by hand.
+
 ## [2.0.0-alpha.44] - 2026-11-28
 
 ### Blocking CI gates, a slimmer image and isolated tests

@@ -6,6 +6,7 @@ Szerepkorok (Bearer token, kornyezeti valtozokbol; a tokenek nem kerulnek konfig
                                      karbantartasi ablak (max. 168 ora), ujdonsag-leletek lezarasa, kezi napi osszefoglalo. Konfigot (zajlista,
                                      snooze, topologia, szabalyok, beallitasok) NEM ir, javaslatot NEM hagy jova, auditot nem olvas.
 - admin    (CONSOLE_ADMIN_TOKEN):    minden, kozvetlen iras, javaslat jovahagyasa, feladatok inditasa, audit
+Kulon, szerepkor nelkuli token: CONSOLE_METRICS_TOKEN csak a GET /metrics-et nyitja (a metrikagyujtonek; a read token is eleg hozza).
 Token nelkul (egyik sincs beallitva) a vedett vegpontok 503-at adnak.
 """
 import collections
@@ -15,7 +16,6 @@ import hmac
 import json
 import os
 import re
-import threading
 import time
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -25,7 +25,9 @@ import aiops
 import detectors
 import evidence
 import ingest
+import lifecycle
 import maintenance
+import metrics
 import noisemodel
 import novelty
 import rules
@@ -173,7 +175,7 @@ def next_digest():
 def create_app(rt, tokens=None):
     if tokens is None:
         tokens = {"read": os.environ.get("CONSOLE_READ_TOKEN", "").strip(), "operator": os.environ.get("CONSOLE_OPERATOR_TOKEN", "").strip(),
-                  "admin": os.environ.get("CONSOLE_ADMIN_TOKEN", "").strip()}
+                  "admin": os.environ.get("CONSOLE_ADMIN_TOKEN", "").strip(), "metrics": os.environ.get("CONSOLE_METRICS_TOKEN", "").strip()}
     store = rt.store
     noisemodel.ADVISOR.attach(store)
     app = FastAPI(title="aiops-console", version="1.0", description="Configuration and control API of the aiops service.")
@@ -221,6 +223,14 @@ def create_app(rt, tokens=None):
 
     read, operator, admin = authed("read"), authed("operator"), authed("admin")
 
+    def metrics_reader(request: Request, authorization: str | None = Header(None), x_actor: str | None = Header(None)):
+        """A /metrics: a kulon metrika-token (csak ez a vegpont) VAGY barmely szerepkor tokenje (read vagy feljebb)."""
+        mt = tokens.get("metrics")
+        got = (authorization or "")[7:].strip() if (authorization or "").lower().startswith("bearer ") else ""
+        if mt and got and hmac.compare_digest(got.encode("utf-8", "replace"), mt.encode("utf-8", "replace")):
+            return Actor("metrics", "")
+        return read(request, authorization, x_actor)
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         if request.method in ("POST", "PUT", "PATCH"):
@@ -233,7 +243,12 @@ def create_app(rt, tokens=None):
                 too_big = True
             if too_big:
                 return Response('{"detail":"request body too large"}', 413, media_type="application/json")
+        t0 = time.monotonic()
         resp = await call_next(request)
+        # route = az utvonal-sablon (pl. /api/v1/config/{key}), nem a konkret ut: igy a cimke zart keszletu marad
+        route = getattr(request.scope.get("route"), "path", None) or "unmatched"
+        metrics.HTTP_REQUESTS.inc(route=route, method=request.method, status=f"{resp.status_code // 100}xx")
+        metrics.HTTP_DURATION.observe(time.monotonic() - t0, route=route, method=request.method)
         if request.url.path.startswith("/api/") or request.url.path == "/last":
             resp.headers["X-Content-Type-Options"] = "nosniff"
             resp.headers["Cache-Control"] = "no-store"
@@ -290,6 +305,11 @@ def create_app(rt, tokens=None):
     @app.get("/last", include_in_schema=False)
     def last():
         return {"last_digest": brief(aiops.STATUS.get("last_digest")), "last_incident": brief(aiops.STATUS.get("last_incident"))}
+
+    # Prometheus-formatum (P1/4). A gyujto (VictoriaMetrics) a kulon metrika-tokennel kerdezi le (az csak ide er), vagy read tokennel.
+    @app.get("/metrics", include_in_schema=False)
+    def metrics_text(_: Actor = Depends(metrics_reader)):
+        return Response(metrics.render(), media_type="text/plain; version=0.0.4; charset=utf-8", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/whoami")
     def whoami(who: Actor = Depends(read)):
@@ -956,7 +976,7 @@ def create_app(rt, tokens=None):
         rid = store.replay_add(who.name, body.source, job["kind"], model, notes)
         if rid is None:
             raise HTTPException(409, "a replay is already running; wait for it to finish")
-        threading.Thread(target=replay_worker, args=(rid, job, model), name=f"replay-{rid}", daemon=True).start()
+        lifecycle.start(replay_worker, f"replay-{rid}", args=(rid, job, model))
         return {"id": rid, "notes": notes}
 
     # ------------------------------------------------------------ karbantartasi ablakok
