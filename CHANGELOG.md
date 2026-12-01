@@ -4,6 +4,13 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.48] - 2026-12-01
+
+### Alert rules take over from detectors (phase-out, step 6)
+- **Why:** the console's own detector engine is being retired: every detector now runs as a vmalert rule. But a rule alert only got evidence lines for `JournaldCritical`; for the former gap detectors the evidence and the severity ceiling came from the detector, and the Supervisor and the "+ detector" button still drafted detectors.
+- **What changed:** an alert from a rule gets its evidence from the `rules` config: a `count` rule's filter narrowed to the alert's `group_by` labels, a `raw` rule's `evidence` filter (noise rules, snoozes and known issues apply, so an all-noise alert is still skipped). A `count` rule's configured severity is the ceiling for the model's verdict (raw and silence rules, such as `JournaldCritical`, have none). The Supervisor's `coverage_gap` task and the new **+ rule** button (replacing "+ detector", `POST /api/v1/novelty/{id}/rule-draft`) draft a disabled `count` rule (60 min window, threshold 1, every 5 min) on the `rules` key; "Approve" can enable the new rule in the same step. The LogsQL helpers (filter check, backtest, evidence) moved into a shared `logsql` module. The detector engine still runs (with no detectors configured) and is removed in the next step.
+- **Trade-off:** the evidence of a rule alert is narrowed only by the labels the console keeps from the alert (alertname, host, identifier, app, monitor, root); other `group_by` fields widen it to the whole filter. Drafted rule ids are CamelCase (`GapHomenas2Smartd`, `WatchHostIdent`), with a short hash on a clash.
+
 ## [2.0.0-alpha.47] - 2026-12-01
 
 ### Structured (JSON) log

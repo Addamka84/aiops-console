@@ -575,34 +575,34 @@ def create_app(rt, tokens=None):
         out["counts"] = {f: sum(1 for h in out["detectors"] if f in h["flags"]) for f in ("draft-disabled", "disabled", "noisy", "quiet", "error")}
         return out
 
-    @app.post("/api/v1/novelty/{fid}/detector-draft")
-    def novelty_detector_draft(fid: int, who: Actor = Depends(read)):
-        """'+ detector': determinisztikus detektor-vazlat a leletbol (host + azonosito + a sablon allando szovege), 7 napos visszateszttel;
-        javaslatkent kerul be (letiltott detektor), a jovahagyas es a bekapcsolas az admin dolga."""
+    @app.post("/api/v1/novelty/{fid}/rule-draft")
+    def novelty_rule_draft(fid: int, who: Actor = Depends(read)):
+        """'+ rule': determinisztikus, KIKAPCSOLT count szabaly-vazlat a leletbol (host + azonosito + a sablon allando szovege), 7 napos
+        visszateszttel; javaslatkent kerul be, a jovahagyas es a bekapcsolas az admin dolga (a regi '+ detector' helyett, 2026-12-01)."""
         f = store.nov_finding(fid)
         if not f:
             raise HTTPException(404, f"no finding {fid}")
         if novelty.is_summary(f):
-            raise HTTPException(422, {"errors": ["this is a summary finding (several patterns), not one pattern: draft a detector from a single finding"]})
-        cur = (store.current("detectors") or {"content": {}})["content"] or {}
-        dets = list(cur.get("detectors", []))
+            raise HTTPException(422, {"errors": ["this is a summary finding (several patterns), not one pattern: draft a rule from a single finding"]})
+        cur = (store.current("rules") or {"content": {}})["content"] or {}
+        rls = list(cur.get("rules", []))
         try:
-            d, query = supervisor.finding_detector_draft(f, dets)
+            r, query = supervisor.finding_rule_draft(f, rls)
         except ValueError as e:
             raise HTTPException(422, {"errors": [str(e)]})
         err, bt = supervisor.check_coverage_query(query)
         if err:
             raise HTTPException(422, {"errors": [err]})
         try:
-            doc = runtime.validate_doc("detectors", dict(cur, detectors=dets + [d]))
+            doc = runtime.validate_doc("rules", dict(cur, rules=rls + [r]))
         except runtime.DocError as e:
             fail(e)
         if store.count_pending(who.role) >= MAX_PENDING_PER_ACTOR:
             raise HTTPException(429, f"too many pending proposals from the {who.role} role (limit {MAX_PENDING_PER_ACTOR})")
-        comment = (f"+ detector from finding #{fid} ({f['host']} / {f['ident']}). Filter: {query}. "
+        comment = (f"+ rule from finding #{fid} ({f['host']} / {f['ident']}), disabled: {r['id']}. Filter: {query}. "
                    f"{bt['hours'] // 24}-day backtest: {bt['firings']} firing(s), {bt['total']} matching line(s).")
-        pid = store.add_proposal("detectors", doc, who.name, comment, store.revision_id("detectors"))
-        return {"id": pid, "query": query, "backtest": bt, "detector": d["id"]}
+        pid = store.add_proposal("rules", doc, who.name, comment, store.revision_id("rules"))
+        return {"id": pid, "query": query, "backtest": bt, "rule": r["id"]}
 
     # ------------------------------------------------------------ Auto AI Supervisor (csak olvaso attekintes, jelentes)
     @app.get("/api/v1/supervisor")
@@ -687,29 +687,30 @@ def create_app(rt, tokens=None):
 
     @app.post("/api/v1/proposals/{pid}/approve")
     def approve(pid: int, force: bool = False, enable: bool = False, who: Actor = Depends(admin)):
-        """enable=true detektor-javaslatnal: a jovahagyas altal UJONNAN felvett, letiltott detektorokat egy kovetkezo revizioban be is kapcsolja
-        (a vazlatok letiltva erkeznek; bekapcsolas nelkul zsakutca). Mas kulcsnal nincs hatasa."""
-        before = None
+        """enable=true szabaly- (vagy detektor-) javaslatnal: a jovahagyas altal UJONNAN felvett, letiltott elemeket egy kovetkezo revizioban be is
+        kapcsolja (a vazlatok letiltva erkeznek; bekapcsolas nelkul zsakutca). Mas kulcsnal nincs hatasa."""
+        before, key = None, None
         try:
             prop = store.proposal(pid)
-            if enable and prop["key"] == "detectors":
-                before = {d.get("id") for d in ((store.current("detectors") or {"content": {}})["content"] or {}).get("detectors", [])}
+            if enable and prop["key"] in ("rules", "detectors"):
+                key = prop["key"]
+                before = {d.get("id") for d in ((store.current(key) or {"content": {}})["content"] or {}).get(key, [])}
             rid = store.decide(pid, True, who.name, force=force, validate=runtime.validate_doc)
         except (StoreError, runtime.DocError) as e:
             fail(e)
         out = {"status": "approved", "rev": rid}
         if before is not None:
-            cur = store.current("detectors")
+            cur = store.current(key)
             doc = json.loads(json.dumps(cur["content"]))
             ids = []
-            for d in doc.get("detectors", []):
+            for d in doc.get(key, []):
                 if d.get("id") not in before and d.get("enabled") is False:
                     d["enabled"] = True
                     ids.append(d["id"])
             if ids:
                 try:
-                    doc = runtime.validate_doc("detectors", doc)
-                    out["enable_rev"] = store.put("detectors", doc, who.name, f"enabled with the approval of proposal #{pid}: {', '.join(ids)}")
+                    doc = runtime.validate_doc(key, doc)
+                    out["enable_rev"] = store.put(key, doc, who.name, f"enabled with the approval of proposal #{pid}: {', '.join(ids)}")
                     out["enabled"] = ids
                 except runtime.DocError as e:
                     out["enable_error"] = str(e)[:200]

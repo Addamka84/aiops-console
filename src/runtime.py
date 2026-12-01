@@ -225,6 +225,9 @@ class Runtime:
             rid = self.store.revision_id("rules")
             if rid != self._rules_rev or settings_changed:
                 self._rules_rev = rid
+                cur = self.store.current("rules")
+                # a riasztasok bizonyiteka es sulyossagi plafonja a szabalybol jon (aiops.rule_of); alertname -> szabaly
+                aiops.RULES = {r["id"]: rules.full(r) for r in ((cur["content"] or {}).get("rules", []) if cur else []) if isinstance(r, dict) and r.get("id")}
                 rulesync.kick(self.store)      # kikapcsolt kiadasnal csak az allapotot frissiti ('off'); hatterszalban fut
             iid = self.store.revision_id("ingest")
             if iid != self._ing_rev:

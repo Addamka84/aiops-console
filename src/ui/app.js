@@ -594,10 +594,10 @@ function noveltyPanel() {
         const r = await api('POST', '/api/v1/proposals', { key: 'known', comment: 'noise from the novelty detector: ' + x.ident, patch: { add_noise: [ruleFromLine(text(x))] } });
         toast('Proposal #' + r.id + ' created.'); refreshPendingCount();
       }) }, '+ noise'), ' ',
-      summary(x) ? null : h('button', { class: 'btn', title: 'Draft a detector for this pattern (alert when it appears): files a proposal with a 7-day backtest; the detector stays disabled until you approve and enable it', onclick: () => noveltyDo(async () => {
-        const r = await api('POST', '/api/v1/novelty/' + x.id + '/detector-draft');
-        toast('Detector proposal #' + r.id + ' created (' + r.backtest.firings + ' firing(s) in ' + (r.backtest.hours / 24) + ' days).'); refreshPendingCount();
-      }) }, '+ detector'), ' ',
+      summary(x) ? null : h('button', { class: 'btn', title: 'Draft an alert rule for this pattern (alert when it appears): files a proposal with a 7-day backtest; the rule stays disabled until you approve and enable it on the Alert rules page', onclick: () => noveltyDo(async () => {
+        const r = await api('POST', '/api/v1/novelty/' + x.id + '/rule-draft');
+        toast('Rule proposal #' + r.id + ' (' + r.rule + ', disabled) created (' + r.backtest.firings + ' firing(s) in ' + (r.backtest.hours / 24) + ' days).'); refreshPendingCount();
+      }) }, '+ rule'), ' ',
       canOperate() ? h('button', { class: 'btn', title: 'Mark as reviewed (hides it from this list and the digest)', onclick: () => noveltyDo(() => api('POST', '/api/v1/novelty/' + x.id + '/dismiss')) }, 'Dismiss') : null));
   const ui = S.novUi;
   const redraw = () => pageStatus().catch(() => {});
@@ -1370,7 +1370,9 @@ async function pageProposals() {
       if (!det.open || det.dataset.loaded) return; det.dataset.loaded = '1';
       try { const x = await api('GET', '/api/v1/proposals/' + p.id); body.replaceChildren(...[evidenceEl(x.evidence), diffEl(x.diff)].filter(Boolean)); } catch (e) { body.textContent = e.message; }
     } }, h('summary', {}, 'Show impact and changes'), body);
-    const enBox = p.key === 'detectors' && p.status === 'pending' && isAdmin() ? h('input', { type: 'checkbox', checked: true }) : null;
+    // a vazlatok (Supervisor, '+ rule') kikapcsolva erkeznek: a jovahagyassal egy lepesben be is kapcsolhatok
+    const draft = p.key === 'detectors' || (p.key === 'rules' && /\bdisabled\b/i.test(p.comment || ''));
+    const enBox = draft && p.status === 'pending' && isAdmin() ? h('input', { type: 'checkbox', checked: true }) : null;
     return h('div', { class: 'panel' },
       h('div', { class: 'row' }, h('strong', {}, '#' + p.id), h('span', { class: 'badge b-unknown' }, p.key), stateBadge(p.status),
         p.attention && p.attention.length ? h('span', { class: 'badge b-stale', title: 'The rule text touches security or availability keywords. Open the impact view and read the covered lines before approving. This is a flag, not a verdict.' }, 'check carefully: ' + p.attention.join(', ')) : null,
@@ -1379,7 +1381,7 @@ async function pageProposals() {
       h('p', {}, p.comment), det,
       p.status === 'pending' && isAdmin() ? h('div', { class: 'row', style: 'margin-top:8px' },
         h('button', { class: 'btn primary', disabled: p.stale && p.merge !== 'clean', onclick: () => decide(p.id, 'approve', false, enBox && enBox.checked) }, p.stale && p.merge === 'clean' ? 'Approve (merge)' : 'Approve'),
-        enBox ? h('label', { class: 'small', title: 'Detector drafts arrive disabled. Tick to switch the new detector(s) on in the same step (a second revision, easy to roll back).' }, enBox, ' enable the new detector') : null,
+        enBox ? h('label', { class: 'small', title: 'Drafts arrive disabled. Tick to switch the newly added item(s) on in the same step (a second revision, easy to roll back).' }, enBox, p.key === 'rules' ? ' enable the new rule' : ' enable the new detector') : null,
         p.stale && p.merge !== 'clean' ? h('button', { class: 'btn', onclick: () => confirm('Conflicting changes in ' + (p.conflicts || []).join(', ') + '. Apply the proposal as written? This overwrites the newer changes there.') && decide(p.id, 'approve', true) }, 'Approve anyway (overwrite)') : null,
         h('button', { class: 'btn danger', onclick: () => decide(p.id, 'reject') }, 'Reject')) : null);
   };

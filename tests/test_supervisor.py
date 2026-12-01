@@ -635,9 +635,9 @@ class CoverageGuardTests(CoverageBase):
         self.assertEqual((f["query"], f["backtest"]), ('host:=homenas2 appname:=smartd "FAILED SMART self-check"', {"hours": 168, "firings": 3, "total": 98}))
         d = f["draft"]
         self.assertFalse(d["enabled"])
-        self.assertEqual((d["id"], d["mode"], d["window_min"], d["action"]), ("gap-homenas2-smartd", "count", 60, "triage"))
+        self.assertEqual((d["id"], d["kind"], d["window_min"], d["threshold"], d["interval_min"]), ("GapHomenas2Smartd", "count", 60, 1, 5))
         self.assertEqual(self.store.proposals(None), [])        # semmit nem alkalmaz, nem javasol
-        self.assertIsNone(self.store.current("detectors"))
+        self.assertIsNone(self.store.current("rules"))
 
     def test_empty_query_falls_back_to_the_group_filter(self):
         r = self.run_model(self.finding(self.g("homenas2"), ""))
@@ -677,7 +677,7 @@ class CoverageGuardTests(CoverageBase):
         r = self.run_model()
         self.assertEqual(r["findings"], [])
         self.assertEqual(self.store.proposals(None), [])
-        self.assertIsNone(self.store.current("detectors"))
+        self.assertIsNone(self.store.current("rules"))
 
     def test_mock_model_finds_the_smart_gap(self):
         aiops.CFG["SUPERVISOR_API"] = "mock"
@@ -828,23 +828,23 @@ class ProposeTests(CoverageBase):
         self.assertNotIn("proposals", r)
 
     def test_propose_files_validated_suggestions_for_approval(self):
-        before = (self.store.revision_id("known"), self.store.revision_id("detectors"))
+        before = (self.store.revision_id("known"), self.store.revision_id("rules"))
         r = self.go()
         props = self.mine()
-        self.assertEqual({p["key"] for p in props}, {"known", "detectors"})
+        self.assertEqual({p["key"] for p in props}, {"known", "rules"})
         self.assertTrue(all(p["status"] == "pending" and p["comment"].startswith("[sup:") for p in props))
         self.assertEqual({(p["id"], p["key"]) for p in props}, {(x["id"], x["key"]) for x in r["proposals"]})
-        self.assertEqual((self.store.revision_id("known"), self.store.revision_id("detectors")), before)   # semmi nem alkalmazodott
+        self.assertEqual((self.store.revision_id("known"), self.store.revision_id("rules")), before)   # semmi nem alkalmazodott
         self.assertIn("Filed 2 proposal(s)", r["summary"])
         self.assertEqual(self.store.audit_list(1)[0]["actor"], "supervisor")
 
-    def test_approval_applies_the_noise_and_a_disabled_detector(self):
+    def test_approval_applies_the_noise_and_a_disabled_rule(self):
         self.go()
         for p in self.mine():
             self.store.decide(p["id"], True, "admin")
         known = self.store.current("known")["content"]
         self.assertIn(NOISE_RX_STORED, known["noise"])
-        det = [d for d in self.store.current("detectors")["content"]["detectors"] if d["id"] == "gap-homenas2-smartd"]
+        det = [d for d in self.store.current("rules")["content"]["rules"] if d["id"] == "GapHomenas2Smartd"]
         self.assertEqual(len(det), 1)
         self.assertFalse(det[0]["enabled"])                      # az engedelyezes kulon (emberi) lepes
         self.assertEqual(det[0]["query"], SMART_Q)
@@ -874,7 +874,7 @@ class ProposeTests(CoverageBase):
         aiops.CFG["SUPERVISOR_MAX_PROPOSALS_PER_RUN"] = 1
         r = self.go()
         self.assertEqual(len(r["proposals"]), 1)
-        self.assertEqual(r["proposals"][0]["key"], "detectors")  # a hianyzo riasztas erosebb, mint a zaj
+        self.assertEqual(r["proposals"][0]["key"], "rules")  # a hianyzo riasztas erosebb, mint a zaj
         self.assertIn("per-run", r["proposals_skipped"][0]["reason"])
         aiops.CFG["SUPERVISOR_MAX_PROPOSALS_PER_RUN"] = 5
         aiops.CFG["SUPERVISOR_MAX_PROPOSALS_PER_DAY"] = 1
@@ -882,7 +882,7 @@ class ProposeTests(CoverageBase):
         self.assertEqual(r["proposals"], [])
         self.assertIn("daily", r["proposals_skipped"][0]["reason"])
 
-    def test_long_detector_id_is_not_clobbered_by_the_redaction(self):
+    def test_long_rule_id_is_not_clobbered_by_the_redaction(self):
         # alpha.11 elo hiba: a 41 karakteres id-t a titokszuro <redacted-token>-re cserelte, mielott a javaslat keszult volna
         self.syslog.append({"host": "homenas2", "appname": "systemd-networkd-wait-online", "hits": "10", "sample": "Timeout occurred while waiting for network connectivity."})
         inp, _ = supervisor.coverage_input()
@@ -890,13 +890,13 @@ class ProposeTests(CoverageBase):
         q = 'host:=homenas2 appname:=systemd-networkd-wait-online "Timeout occurred"'
         gap = self.finding_for(ref, q)
         r = self.go(model=Dispatch({"noise": [], "coverage_gap": [gap]}))
-        self.assertEqual([x["key"] for x in r["proposals"]], ["detectors"])
-        ids = [d["id"] for d in self.store.proposal(r["proposals"][0]["id"])["content"]["detectors"]]
-        self.assertIn("gap-homenas2-systemd-networkd-wait-online", ids)
+        self.assertEqual([x["key"] for x in r["proposals"]], ["rules"])
+        ids = [d["id"] for d in self.store.proposal(r["proposals"][0]["id"])["content"]["rules"]]
+        self.assertIn("GapHomenas2SystemdNetworkdWaitOnline", ids)
         self.assertEqual(r["proposals_skipped"], [])
         # alpha.13: a megjegyzesben (amit az ember jovahagyaskor lat) is az id olvashato, nem <redacted-token>
         comment = self.store.proposal(r["proposals"][0]["id"])["comment"]
-        self.assertIn("detector gap-homenas2-systemd-networkd-wait-online (disabled)", comment)
+        self.assertIn("rule GapHomenas2SystemdNetworkdWaitOnline (disabled)", comment)
         self.assertNotIn("<redacted-token>", comment)
 
     def test_free_text_in_the_comment_is_still_redacted(self):
@@ -949,22 +949,37 @@ class ProposeTests(CoverageBase):
     def test_already_in_configuration_is_skipped(self):
         cur = self.store.current("known")["content"]
         self.store.put("known", dict(cur, noise=list(cur.get("noise", [])) + [NOISE_RX_STORED]), "admin", "manual")
-        d = supervisor.detector_draft({"host": "homenas2", "ident": "smartd"}, {}, SMART_Q)
-        self.store.put("detectors", {"detectors": [d]}, "admin", "manual")
+        d = supervisor.rule_draft({"host": "homenas2", "ident": "smartd"}, {}, SMART_Q)
+        self.store.put("rules", {"rules": [d]}, "admin", "manual")
         r = self.go()
         self.assertEqual(r["proposals"], [])
         reasons = " ".join(x["reason"] for x in r["proposals_skipped"])
         self.assertIn("already in the configuration", reasons)
-        # alpha.13: a detektorral mar lefedett csoport ki sem kerul a bemenetbol, igy a modell rá nem is javasolhat
-        inp, _ = supervisor.coverage_input(dets=self.store.current("detectors")["content"]["detectors"])
+        # alpha.13: a (szaballyal) mar lefedett csoport ki sem kerul a bemenetbol, igy a modell rá nem is javasolhat
+        inp, _ = supervisor.coverage_input(dets=[{"query": x["query"]} for x in self.store.current("rules")["content"]["rules"]])
         self.assertNotIn("homenas2", {i["host"] for i in inp["items"]})
         self.assertEqual(self.mine(), [])
 
-    def test_same_detector_id_with_a_different_filter_is_still_skipped(self):
-        # a vedo ag: az id foglalt, de a szuro nem nevezi meg a hosztot+azonositot (igy a csoport nem rejtett)
-        d = supervisor.detector_draft({"host": "homenas2", "ident": "smartd"}, {}, 'host:=homenas2 "something else entirely"')
-        self.store.put("detectors", {"detectors": [d]}, "admin", "manual")
+    def test_same_rule_id_with_a_different_filter_gets_a_suffixed_id(self):
+        # az id foglalt, de a szuro nem nevezi meg a hosztot+azonositot (igy a csoport nem rejtett): az uj vazlat egyedi id-t kap
+        d = supervisor.rule_draft({"host": "homenas2", "ident": "smartd"}, {}, 'host:=homenas2 "something else entirely"')
+        self.store.put("rules", {"rules": [d]}, "admin", "manual")
         r = self.go(noise=False)
+        self.assertEqual(len(r["proposals"]), 1)
+        ids = [x["id"] for x in self.store.proposal(r["proposals"][0]["id"])["content"]["rules"]]
+        self.assertEqual(len(ids), 2)
+        self.assertTrue(ids[1].startswith("GapHomenas2Smartd") and ids[1] != "GapHomenas2Smartd")
+
+    def test_same_filter_already_as_a_rule_is_skipped(self):
+        cur = (self.store.current("rules") or {"content": {"rules": []}})["content"]
+        d = dict(supervisor.rule_draft({"host": "homenas2", "ident": "smartd"}, {}, SMART_Q), id="HandWritten")
+        self.store.put("rules", dict(cur, rules=list(cur.get("rules", [])) + [d]), "admin", "manual")
+        orig = supervisor.coverage_input
+        supervisor.coverage_input = lambda now=None, dets=None, store=None: orig(now, [], store)   # a bemenet-szuro nelkul: a vedo ag dont
+        try:
+            r = self.go(noise=False)
+        finally:
+            supervisor.coverage_input = orig
         self.assertEqual(r["proposals"], [])
         self.assertIn("already exists", " ".join(x["reason"] for x in r["proposals_skipped"]))
 

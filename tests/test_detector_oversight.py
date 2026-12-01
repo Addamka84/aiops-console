@@ -1,5 +1,5 @@
-"""A detektor-oldal felugyelete: allapot-attekintes (health), a Supervisor overview jelzesei, a '+ detector' vazlat a novelty-leletbol,
-'Approve and enable' a detektor-javaslatnal, es a coverage_gap jeloltjei a hibaszintu novelty-leletekbol."""
+"""Felugyelet: a detektorok allapot-attekintese (health), a Supervisor overview jelzesei, a '+ rule' szabaly-vazlat a novelty-leletbol
+(a regi '+ detector' helyett, 2026-12-01), 'Approve and enable' a szabaly-javaslatnal, es a coverage_gap jeloltjei a hibaszintu novelty-leletekbol."""
 import os
 import sys
 import unittest
@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import aiops  # noqa: E402
 import console  # noqa: E402
 import detectors  # noqa: E402
+import rules  # noqa: E402
 import runtime  # noqa: E402
 import supervisor  # noqa: E402
 from store import Store  # noqa: E402
@@ -49,30 +50,36 @@ class HealthTests(IsolatedTestCase):
 
 class FindingDraftTests(IsolatedTestCase):
     def test_draft_uses_host_ident_and_longest_constant_phrase(self):
-        d, q = supervisor.finding_detector_draft(finding())
+        r, q = supervisor.finding_rule_draft(finding())
         self.assertEqual(q, 'host:=h1 appname:=agent pipeline:syslog "lost: remote end closed the socket"')
-        self.assertFalse(d["enabled"])
-        self.assertEqual((d["severity"], d["action"], d["window_min"], d["cooldown_min"]), ("medium", "triage", 60, 1440))
-        self.assertTrue(d["note"].startswith("from a new-pattern"))
-        self.assertEqual(detectors.validate({"detectors": [d]}), [])
+        self.assertFalse(r["enabled"])
+        self.assertEqual((r["kind"], r["severity"], r["window_min"], r["threshold"], r["interval_min"]), ("count", "medium", 60, 1, 5))
+        self.assertEqual(r["id"], "WatchH1Agent")
+        self.assertTrue(r["note"].startswith("from a new-pattern"))
+        self.assertEqual(rules.validate({"rules": [r]}), [])
 
     def test_journald_fields_and_critical_severity(self):
-        d, q = supervisor.finding_detector_draft(finding(source="journald", host="nihil", ident="kernel", level="crit", tmpl="Out of memory: Killed process <N>"))
+        r, q = supervisor.finding_rule_draft(finding(source="journald", host="nihil", ident="kernel", level="crit", tmpl="Out of memory: Killed process <N>"))
         self.assertTrue(q.startswith("_HOSTNAME:=nihil SYSLOG_IDENTIFIER:=kernel"))
-        self.assertEqual(d["severity"], "high")
+        self.assertEqual(r["severity"], "high")
 
     def test_refuses_unsafe_unknown_and_duplicates(self):
         with self.assertRaises(ValueError):
-            supervisor.finding_detector_draft(finding(host='h"1 | drop'))
+            supervisor.finding_rule_draft(finding(host='h"1 | drop'))
         with self.assertRaises(ValueError):
-            supervisor.finding_detector_draft(finding(source="webhook"))
-        d, q = supervisor.finding_detector_draft(finding())
+            supervisor.finding_rule_draft(finding(source="webhook"))
+        r, q = supervisor.finding_rule_draft(finding())
         with self.assertRaises(ValueError) as cm:
-            supervisor.finding_detector_draft(finding(), [dict(d, query=q)])
+            supervisor.finding_rule_draft(finding(), [dict(r, query=q)])
         self.assertIn("already covered", str(cm.exception))
 
+    def test_id_clash_gets_a_short_suffix(self):
+        r, q = supervisor.finding_rule_draft(finding(tmpl="something different happened here <N>"), [{"id": "WatchH1Agent", "query": "x"}])
+        self.assertTrue(r["id"].startswith("WatchH1Agent") and r["id"] != "WatchH1Agent")
+        self.assertEqual(rules.validate({"rules": [r]}), [])
+
     def test_short_phrase_gives_a_plain_group_filter(self):
-        d, q = supervisor.finding_detector_draft(finding(tmpl="a <N> b"))
+        r, q = supervisor.finding_rule_draft(finding(tmpl="a <N> b"))
         self.assertEqual(q, "host:=h1 appname:=agent pipeline:syslog")
 
 
@@ -108,43 +115,44 @@ class ApiTests(IsolatedTestCase):
     def tearDown(self):
         supervisor.backtest_query, detectors.fired_30d = self.orig_bt, self.orig_fired
 
-    def test_detector_draft_from_finding_files_a_disabled_detector_proposal(self):
+    def test_rule_draft_from_finding_files_a_disabled_rule_proposal(self):
         self.store.nov_add_findings([finding()])
         fid = self.store.nov_findings("open")[0]["id"]
-        r = self.c.post(f"/api/v1/novelty/{fid}/detector-draft", headers=self.R)
+        r = self.c.post(f"/api/v1/novelty/{fid}/rule-draft", headers=self.R)
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.json()["backtest"]["firings"], 2)
+        self.assertEqual((r.json()["backtest"]["firings"], r.json()["rule"]), (2, "WatchH1Agent"))
         p = self.c.get(f"/api/v1/proposals/{r.json()['id']}", headers=self.R).json()
-        self.assertEqual(p["key"], "detectors")
+        self.assertEqual(p["key"], "rules")
         self.assertIn("2 firing(s)", p["comment"])
-        self.assertEqual(self.c.post("/api/v1/novelty/99999/detector-draft", headers=self.R).status_code, 404)
+        self.assertIn("disabled", p["comment"])
+        self.assertEqual(self.c.post("/api/v1/novelty/99999/rule-draft", headers=self.R).status_code, 404)
 
     def test_too_noisy_backtest_is_refused(self):
         supervisor.backtest_query = lambda q, hours=168: {"hours": hours, "firings": 999, "total": 5000}
         self.store.nov_add_findings([finding()])
         fid = self.store.nov_findings("open")[0]["id"]
-        r = self.c.post(f"/api/v1/novelty/{fid}/detector-draft", headers=self.R)
+        r = self.c.post(f"/api/v1/novelty/{fid}/rule-draft", headers=self.R)
         self.assertEqual(r.status_code, 422)
         self.assertIn("too noisy", r.text)
 
-    def test_approve_with_enable_switches_only_the_new_detector_on(self):
+    def test_approve_with_enable_switches_only_the_new_rule_on(self):
         self.store.nov_add_findings([finding()])
         fid = self.store.nov_findings("open")[0]["id"]
-        pid = self.c.post(f"/api/v1/novelty/{fid}/detector-draft", headers=self.R).json()["id"]
+        pid = self.c.post(f"/api/v1/novelty/{fid}/rule-draft", headers=self.R).json()["id"]
         r = self.c.post(f"/api/v1/proposals/{pid}/approve?enable=true", headers=self.A).json()
         self.assertEqual(r["status"], "approved")
-        self.assertEqual(len(r["enabled"]), 1)
-        dets = {d["id"]: d for d in self.store.current("detectors")["content"]["detectors"]}
-        self.assertTrue(dets[r["enabled"][0]]["enabled"])
+        self.assertEqual(r["enabled"], ["WatchH1Agent"])
+        rs = {x["id"]: x for x in self.store.current("rules")["content"]["rules"]}
+        self.assertTrue(rs["WatchH1Agent"]["enabled"])
 
     def test_approve_without_enable_keeps_it_disabled(self):
         self.store.nov_add_findings([finding()])
         fid = self.store.nov_findings("open")[0]["id"]
-        pid = self.c.post(f"/api/v1/novelty/{fid}/detector-draft", headers=self.R).json()["id"]
+        pid = self.c.post(f"/api/v1/novelty/{fid}/rule-draft", headers=self.R).json()["id"]
         r = self.c.post(f"/api/v1/proposals/{pid}/approve", headers=self.A).json()
         self.assertNotIn("enabled", r)
-        new = [d for d in self.store.current("detectors")["content"]["detectors"] if d["id"].startswith("pat-")]
-        self.assertEqual([d["enabled"] for d in new], [False])
+        new = [x for x in self.store.current("rules")["content"]["rules"] if x["id"].startswith("Watch")]
+        self.assertEqual([x["enabled"] for x in new], [False])
 
     def test_health_endpoint_counts_waiting_drafts(self):
         cur = (self.store.current("detectors") or {"content": {"detectors": []}})["content"]

@@ -122,7 +122,7 @@ CFG = {
     "RULES_SYNC": os.environ.get("RULES_SYNC", "off"),                           # on | off
     "RULES_SYNC_TIMEOUT_S": _env_int("RULES_SYNC_TIMEOUT_S", 40),                # mp: a reload utani ellenorzes idokerete
 }
-__version__ = "2.0.0-alpha.47"
+__version__ = "2.0.0-alpha.48"
 # A kornyezeti valtozokbol szarmazo alapertekek (a konzolbol szerkesztett felulirasok ezekre rakodnak ra).
 ENV_CFG = {k: (list(v) if isinstance(v, list) else v) for k, v in CFG.items()}
 
@@ -133,6 +133,8 @@ lifecycle.on_stop(WAKE)
 DETECTORS = []          # a kezelofeluletrol szerkesztett detektorok (detectors.full() alakban; a runtime allitja)
 DETECTOR_STATUS = {}    # detektor-id -> {last_eval, last_hits, last_fired, error}
 DETECTOR_HITS = queue.Queue(maxsize=500)  # a detektor-szal talalatai a fo ciklusnak
+RULES = {}             # alertname -> szabaly (rules.full alakban) a 'rules' konfigbol; a runtime allitja. A riasztas bizonyiteka es sulyossagi
+                       # plafonja ebbol jon (a detektor-motor kivezetese, szabalykezelesi terv 6. lepes)
 TOPOLOGY = None         # topology.Topology (a konzol runtime-ja allitja; None = nincs topologia)
 DIGEST_EXTRAS = None      # opcionalis hivhato (t_from, t_to) -> [sorok]: kiegeszito szakasz a napi osszefoglalo bemenetehez
 
@@ -1307,7 +1309,7 @@ def alert_labels(alerts_json, alertname="", limit=4):
     for a in arr if isinstance(arr, list) else []:
         lab = a.get("labels") if isinstance(a, dict) else None
         if isinstance(lab, dict):
-            out.append({k: str(lab[k])[:80] for k in ("alertname", "host", "SYSLOG_IDENTIFIER", "appname", "severity", "monitor") if k in lab})
+            out.append({k: str(lab[k])[:80] for k in ("alertname", "host", "SYSLOG_IDENTIFIER", "appname", "severity", "monitor", "root") if k in lab})
         if len(out) >= limit:
             break
     if not out and alertname:
@@ -1374,6 +1376,23 @@ def alert_evidence(job, known, t_from, t_to):
 EVIDENCE_ROWS = 8      # a bizonyitek-lekerdezes sorkorlatja; ha eleri, a lista csonka lehet (a valodi sort zaj kiszorithatta)
 
 
+def rule_of(lab):
+    """A riasztas (cimkek) szabalya a 'rules' konfigbol, ha van es engedelyezett. -> szabaly vagy None."""
+    r = RULES.get(str((lab or {}).get("alertname", "")))
+    return r if r and r.get("enabled", True) else None
+
+
+def rule_evidence_query(rule, lab):
+    """A szabaly bizonyitek-szuroje es csoportja egy riasztasra: count -> a szabaly szuroje a group_by cimkekre szukitve; raw -> az 'evidence'
+    mezo (ha van). silence / absent: nincs (az elhallgatasnak nincs sora). -> (szuro, {mezo: ertek}) vagy (None, None)"""
+    if rule["kind"] == "count" and rule.get("query"):
+        group = {k: str(lab[k]) for k in rule.get("group_by") or [] if k in lab and SAFE_LABEL.match(str(lab[k]))}
+        return rule["query"], group
+    if rule["kind"] == "raw" and rule.get("evidence"):
+        return rule["evidence"], {}
+    return None, None
+
+
 def item_evidence(job, known, t_from, t_to):
     """Egy riasztas-elem mogotti tenyleges naplosorok (JournaldCritical -> a host/azonosito >=err sorai; detektor -> a szuro sorai). A zajszabaly / snooze /
     ismert ugy ezekre is hat. -> {"kept": [sorok], "suppressed": N, "total": N} vagy None (nem tamogatott riasztas, vagy a lekerdezes
@@ -1399,7 +1418,7 @@ def item_evidence(job, known, t_from, t_to):
     targets = [lab for lab in job.get("alert_labels", []) if lab.get("alertname") == "JournaldCritical"
                and SAFE_LABEL.match(lab.get("host", "")) and SAFE_LABEL.match(lab.get("SYSLOG_IDENTIFIER", ""))]
     if not targets:
-        return None
+        return rule_item_evidence(job, known, t_from, t_to)
     kept, suppressed, total = [], 0, 0
     prio = None            # a legkisebb (legsulyosabb) PRIORITY a megtartott soroknal; 3 = err, <=2 = crit/alert/emerg
     incomplete = False     # a lista csonka (limit), vagy egy elnyelt sor crit/alert/emerg: a "minden zaj" dontes nem biztos (audit M5)
@@ -1430,6 +1449,35 @@ def item_evidence(job, known, t_from, t_to):
         log(f"alert evidence query failed: {e}", key="alert_evidence", event="evidence.query.failed", level="warning", error=type(e).__name__)
         return None
     return {"kept": kept, "suppressed": suppressed, "total": total, "prio": prio, "incomplete": incomplete}
+
+
+def rule_item_evidence(job, known, t_from, t_to):
+    """Egy szabaly-riasztas mogotti sorok a 'rules' konfigbol (rule_evidence_query): a count szabaly szuroje / a raw szabaly evidence mezoje.
+    -> mint az item_evidence, vagy None (nincs ilyen szabaly / bizonyitek-szuro, vagy a lekerdezes nem sikerult)."""
+    import logsql
+    qs = []
+    for lab in job.get("alert_labels", []):
+        r = rule_of(lab)
+        q, group = rule_evidence_query(r, lab) if r else (None, None)
+        if q and (q, tuple(sorted(group.items()))) not in [(x, tuple(sorted(g.items()))) for x, g in qs]:
+            qs.append((q, group))
+    if not qs:
+        return None
+    kept, suppressed, total, incomplete = [], 0, 0, False
+    try:
+        for q, group in qs[:4]:
+            rows = logsql.evidence_rows(q, group, t_from, t_to, limit=EVIDENCE_ROWS)
+            incomplete = incomplete or len(rows) >= EVIDENCE_ROWS
+            for x in rows:
+                total += x["hits"]
+                if known.classify_idx(f"{x['host']} | {x['ident']} | {x['msg']}")[0] == "keep":
+                    kept.append(f"{x['host']} | {x['ident']} | {x['hits']}x | {cut(x['msg'], 200)}")
+                else:
+                    suppressed += x["hits"]
+    except (OSError, ValueError) as e:
+        log(f"rule evidence query failed: {e}", key="alert_evidence", event="evidence.query.failed", level="warning", error=type(e).__name__)
+        return None
+    return {"kept": kept, "suppressed": suppressed, "total": total, "incomplete": incomplete}
 
 
 class ReplayError(Exception):
@@ -1499,7 +1547,9 @@ def _run_job(job, known, pool, dry_run=False, model=None, replay=False):
             if evidence["suppressed"]:
                 extra.append(f"({evidence['suppressed']} more lines behind the alert were removed as known-harmless.)")
         elif (job.get("alert_labels") and any(lab.get("alertname") == "JournaldCritical" for lab in job["alert_labels"])) \
-                or (job.get("detector") and job["detector"].get("mode") != "absent"):
+                or (job.get("detector") and job["detector"].get("mode") != "absent") \
+                or any(rule_of(lab) and rule_evidence_query(rule_of(lab), lab)[0] for it in (job.get("items") or [job])
+                       for lab in it.get("alert_labels") or []):
             extra.append("== The log lines behind the alert could NOT be retrieved: the cause is unknown.")
     elif DIGEST_EXTRAS is not None:
         try:
@@ -1718,15 +1768,23 @@ def vocabulary(known):
 
 
 def detector_cap(job):
-    """Detektor-riasztas altal kiváltott incidensnel a detektor BEALLITOTT sulyossaga a plafon (a modell nem emelheti fole: a detektor
-    szuk, ember altal irt feltetel, a modell 'kovetkezmeny'-allitasait nem tamasztja ala tobb bizonyitek). Csomagnal (tobb riasztas) csak akkor,
-    ha MINDEN elem detektoros; akkor a legmagasabb beallitott sulyossag. -> sulyossag vagy None."""
+    """Detektor-riasztas VAGY 'count' szabaly-riasztas altal kivaltott incidensnel a BEALLITOTT sulyossag a plafon (a modell nem emelheti fole:
+    a feltetel szuk, ember altal irt, a modell 'kovetkezmeny'-allitasait nem tamasztja ala tobb bizonyitek; dontes 2026-12-01: csak a count
+    szabalyokra, a raw/silence szabalyoknal, pl. JournaldCritical, nincs plafon). Csomagnal (tobb riasztas) csak akkor, ha MINDEN elemnek van
+    ilyen forrasa; akkor a legmagasabb beallitott sulyossag. -> sulyossag vagy None."""
     items = job.get("items") or [job]
-    dets = [it.get("detector") for it in items]
-    if not dets or not all(dets):
-        return None
-    sevs = [d.get("severity", "medium") for d in dets if d.get("severity", "medium") in SEVERITIES]
-    return max(sevs, key=SEVERITIES.index) if sevs else None
+    sevs = []
+    for it in items:
+        d = it.get("detector")
+        if d:
+            sevs.append(d.get("severity", "medium"))
+            continue
+        rs = [r for r in (rule_of(lab) for lab in it.get("alert_labels") or []) if r and r.get("kind") == "count"]
+        if not rs:
+            return None
+        sevs.append(max((r.get("severity", "medium") for r in rs), key=lambda s: SEVERITIES.index(s) if s in SEVERITIES else -1))
+    sevs = [s for s in sevs if s in SEVERITIES]
+    return max(sevs, key=SEVERITIES.index) if sevs and len(sevs) == len(items) else None
 
 
 STALE_H = 2        # ennyi oranal regebben abbamaradt minta mar nem 'folyamatban levo' problema
@@ -2072,7 +2130,7 @@ def guard_severity(issues, user, evidence, vocab, det_cap=None, thin=None):
         bad = sorted(t for t in vocab & words if t not in low)
         cap, why = None, ""
         for c, w in (("medium" if err_only else None, "evidence is error-level only"),
-                     (det_cap, f"above the detector's configured severity ({det_cap})"),
+                     (det_cap, f"above the configured severity of the alert's rule ({det_cap})"),
                      (thin, "thin evidence: no line-level evidence for the alert and only a few log lines in the window"),
                      ("low" if bad else None, f"not in the evidence: {', '.join(bad)}")):
             if c and (cap is None or SEVERITIES.index(c) < SEVERITIES.index(cap)):

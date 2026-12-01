@@ -18,6 +18,7 @@ import time
 import aiops
 import detectors
 import lifecycle
+import logsql
 import metrics
 
 RUN_NOW = threading.Event()       # a konzol "Run now" parancsa felebreszti a ciklust
@@ -399,7 +400,7 @@ def coverage_input(now=None, dets=None, store=None):
 
 def backtest_query(query, hours=168):
     """A javasolt szuro visszatesztje a VictoriaLogs-on: 60 perces ablak, 1 talalat, 24 oras szunet (egy tartosan fennallo hiba napi egyszer riaszt). -> {"hours", "firings", "total"}"""
-    bt = detectors.backtest({"id": "draft", "query": query, "mode": "count", "threshold": 1, "window_min": 60, "cooldown_min": 1440, "group_by": []}, hours)
+    bt = logsql.backtest({"query": query, "mode": "count", "threshold": 1, "window_min": 60, "cooldown_min": 1440, "group_by": []}, hours)
     return {"hours": hours, "firings": bt["firings"], "total": bt["total"]}
 
 
@@ -418,7 +419,7 @@ def check_coverage_shape(query, item):
 
 def check_coverage_query(query, backtest=None):
     """A modell javasolta szuro ellenorzese. -> (None, backtest-eredmeny) vagy (az elutasitas oka, None)."""
-    err = detectors.check_query(query)
+    err = logsql.check_query(query)
     if err:
         return f"invalid filter: {err}", None
     try:
@@ -432,46 +433,53 @@ def check_coverage_query(query, backtest=None):
     return None, bt
 
 
-def detector_draft(item, finding, query):
-    """Letiltott detektor-vazlat a talalathoz (NEM kerul alkalmazasra; a 4. fazisban javaslatkent adhato be, ember jovahagyasaval)."""
-    slug = re.sub(r"[^a-z0-9]+", "-", f"{item['host']}-{item['ident']}".lower()).strip("-")[:40] or "gap"
-    d = {"id": f"gap-{slug}", "name": f"Gap: {item['host']} / {item['ident']}"[:80], "enabled": False, "query": query, "mode": "count", "threshold": 1,
-         "window_min": 60, "cooldown_min": 1440, "group_by": [], "action": "triage", "severity": "medium", "note": "supervisor draft (coverage_gap)"}
-    return d if not detectors.validate({"detectors": [d]}) else None
+def _camel(*parts):
+    """'homesrv', 'adguard-adguardhome-1' -> 'HomesrvAdguardAdguardhome1' (a szabaly-id csak betu es szam lehet)."""
+    return "".join(w[:1].upper() + w[1:] for p in parts for w in re.split(r"[^A-Za-z0-9]+", str(p)) if w)
+
+
+def _draft_rule(prefix, host, ident, query, severity, note, existing_ids=()):
+    """Kikapcsolt 'count' szabaly-vazlat (60 perces ablak, 1 talalat, 5 perces kiertekeles: mint a regi gap-detektorok). Az id egyedi:
+    utkozeskor a szuro rovid lenyomata kerul a vegere. -> szabaly vagy None (ha nem ervenyes)."""
+    import rules
+    base = (prefix + _camel(host, ident))[:56] or prefix
+    rid = base if base not in existing_ids else base + hashlib.sha1(query.encode()).hexdigest()[:6]
+    r = {"id": rid, "kind": "count", "enabled": False, "interval_min": 5, "window_min": 60, "threshold": 1, "group_by": [],
+         "severity": severity, "query": query, "note": note,
+         "summary": f"{prefix}: {host} / {ident}: {{{{ $value }}}} matching line(s) in 60 min"[:300]}
+    return r if not rules.validate({"rules": [r]}) else None
+
+
+def rule_draft(item, finding, query, existing_ids=()):
+    """Letiltott szabaly-vazlat a lefedettsegi reshez (NEM kerul alkalmazasra; javaslatkent adhato be, ember jovahagyasaval)."""
+    return _draft_rule("Gap", item["host"], item["ident"], query, "medium", "supervisor draft (coverage_gap)", existing_ids)
 
 
 _PLACEHOLDER_RX = re.compile(r"<[A-Z*]+>")
 
 
-def finding_detector_draft(f, existing=()):
-    """Determinisztikus detektor-vazlat egy novelty-leletbol (a '+ detector' gomb, modell nelkul): host + azonosito + a sablon leghosszabb allando
+def finding_rule_draft(f, existing=()):
+    """Determinisztikus szabaly-vazlat egy novelty-leletbol (a '+ rule' gomb, modell nelkul): host + azonosito + a sablon leghosszabb allando
     szovegreszlete idezett kifejezeskent. A szuro csak szukit; a visszateszt es a plafon (check_coverage_query) a hivo dolga.
-    -> (vazlat, lekerdezes); ValueError az okkal, ha nem keszitheto (ismeretlen forras, szokatlan karakterek, mar van ilyen detektor)."""
+    existing: a meglevo szabalyok. -> (vazlat, lekerdezes); ValueError az okkal, ha nem keszitheto."""
     src = f["source"]
     if src not in NOVELTY_FIELDS:
         raise ValueError(f"unsupported log source {src!r}")
     hf, idf, extra = NOVELTY_FIELDS[src]
     host, ident = str(f["host"]), str(f["ident"])
     if not (_SAFE_VAL.match(host) and _SAFE_VAL.match(ident)):
-        raise ValueError("the host or identifier contains unusual characters: write the filter by hand on the Detectors page")
+        raise ValueError("the host or identifier contains unusual characters: write the filter by hand on the Alert rules page")
     segs = [s.strip(" \t:;,.-[](){}'\"") for s in _PLACEHOLDER_RX.split(str(f["tmpl"]))]
     phrase = max(segs, key=len, default="")[:80].rstrip()
-    q = f"{hf}:={host} {idf}:={ident}" + (f" {extra}" if extra else "") + (f' "{detectors._esc(phrase)}"' if len(phrase) >= 8 else "")
+    q = f"{hf}:={host} {idf}:={ident}" + (f" {extra}" if extra else "") + (f' "{logsql.esc(phrase)}"' if len(phrase) >= 8 else "")
     for e in existing:
         if str(e.get("query", "")).strip() == q:
-            raise ValueError(f"already covered by detector {e.get('id')}")
-    slug = re.sub(r"[^a-z0-9]+", "-", f"{host}-{ident}".lower()).strip("-")[:30] or "watch"
-    ids = {e.get("id") for e in existing}
-    did = f"pat-{slug}-{hashlib.sha1(q.encode()).hexdigest()[:4]}"
-    if did in ids:
-        raise ValueError(f"already covered by detector {did}")
+            raise ValueError(f"already covered by rule {e.get('id')}")
     sev = "high" if str(f["level"]).lower() in ("emerg", "alert", "crit", "critical") else "medium"
-    d = {"id": did, "name": f"Watch: {host} / {ident}"[:80], "enabled": False, "query": q, "mode": "count", "threshold": 1, "window_min": 60,
-         "cooldown_min": 1440, "group_by": [], "action": "triage", "severity": sev, "note": "from a new-pattern finding (+ detector)"}
-    errs = detectors.validate({"detectors": [d]})
-    if errs:
-        raise ValueError("; ".join(errs)[:200])
-    return d, q
+    r = _draft_rule("Watch", host, ident, q, sev, "from a new-pattern finding (+ rule)", {e.get("id") for e in existing})
+    if r is None:
+        raise ValueError("the draft is not a valid rule")
+    return r, q
 
 
 # ---------------------------------------------------------------- zaj-javaslat vedelmei (determinisztikus; a modellnek nem hiszunk)
@@ -689,7 +697,7 @@ def parse_report(content, task="overview", ctx=None):
                 rejected.append({"task": task, "title": f["title"], "regex": query, "reason": reason})
                 continue
             f["query"], f["backtest"] = query, bt
-            f["draft"] = detector_draft(it, f, query)
+            f["draft"] = rule_draft(it, f, query, ctx.get("rule_ids", ()))
         findings.append(f)
         if len(findings) >= MAX_FINDINGS:
             break
@@ -788,7 +796,7 @@ def _parse_ts(s):
 
 
 def make_proposals(store, findings, now=None):
-    """Az ellenorzott talalatokbol javaslat (proposals): zaj-regex -> 'known', detektor-vazlat -> 'detectors'. Embernek kell jovahagynia;
+    """Az ellenorzott talalatokbol javaslat (proposals): zaj-regex -> 'known', szabaly-vazlat -> 'rules' (kikapcsolva). Embernek kell jovahagynia;
     a supervisor semmit nem alkalmaz. Dedup (ujrabeadas nincs: fuggo / jovahagyott / 30 napon belul elutasitott ugyanaz), kvota (futas, nap, fuggo).
     -> (letrehozott [{id, key, title}], kihagyott [{title, reason}])"""
     import runtime   # kesve: a runtime a settings-en at a supervisort is eleri
@@ -831,18 +839,18 @@ def make_proposals(store, findings, now=None):
             else:
                 d = f.get("draft")
                 if not d:
-                    skipped.append({"title": title, "reason": "no valid detector draft"})
+                    skipped.append({"title": title, "reason": "no valid rule draft"})
                     continue
                 bt0 = f.get("backtest") or {}
                 if bt0.get("total", 0) < MIN_PROPOSAL_LINES:
                     skipped.append({"title": title, "reason": f"too rare to alert on automatically ({bt0.get('total', 0)} matching line(s) in 7 days; shown in the report only)"})
                     continue
-                key, fp = "detectors", _fingerprint("detector", d["id"], d["query"])
-                cur = (store.current("detectors") or {"content": {"detectors": []}})["content"]
-                if any(x.get("id") == d["id"] for x in cur.get("detectors", [])):
-                    skipped.append({"title": title, "reason": "a detector with this id already exists"})
+                key, fp = "rules", _fingerprint("rule", d["query"])
+                cur = (store.current("rules") or {"content": {"rules": []}})["content"]
+                if any(x.get("id") == d["id"] or x.get("query") == d["query"] for x in cur.get("rules", [])):
+                    skipped.append({"title": title, "reason": "a rule with this id or filter already exists"})
                     continue
-                doc = runtime.validate_doc("detectors", {"detectors": list(cur.get("detectors", [])) + [d]})
+                doc = runtime.validate_doc("rules", dict(cur, rules=list(cur.get("rules", [])) + [d]))
         except runtime.DocError as e:
             msg = "; ".join(e.errors)
             skipped.append({"title": title, "reason": "already in the configuration" if "already present" in msg else "invalid: " + msg[:120]})
@@ -854,8 +862,8 @@ def make_proposals(store, findings, now=None):
             skipped.append({"title": title, "reason": "already in the configuration"})
             continue
         bt = f.get("backtest")
-        # a detektor-id validalt ([a-z0-9-], max 44 jel): a titokszuro a hosszat tokennek nezne, ezert CSAK a szabad szoveget szurjuk
-        what = f"noise regex {redact(f['regex'])}; {redact(scan_text(f.get('noise_scan')))}" if f["task"] == "noise" else f"detector {f['draft']['id']} (disabled): {redact(f['query'])}" + (f"; 7-day backtest {bt['firings']} firing(s), {bt['total']} line(s)" if bt else "")
+        # a szabaly-id validalt (betu, szam): a titokszuro a hosszat tokennek nezne, ezert CSAK a szabad szoveget szurjuk
+        what = f"noise regex {redact(f['regex'])}; {redact(scan_text(f.get('noise_scan')))}" if f["task"] == "noise" else f"rule {f['draft']['id']} (disabled): {redact(f['query'])}" + (f"; 7-day backtest {bt['firings']} firing(s), {bt['total']} line(s)" if bt else "")
         comment = f"[sup:{fp}] Supervisor {f['task']}: {redact(f['title'])}. {what}. {redact(f['detail'])}"
         pid = store.add_proposal(key, doc, PROPOSAL_AUTHOR, comment, store.revision_id(key))
         blocked.add(fp)
@@ -901,10 +909,13 @@ def _run_task(name, store, snap, model, now):
     elif name == "coverage_gap":
         try:
             dets = ((store.current("detectors") or {"content": {}})["content"] or {}).get("detectors", [])
-            inp, refs = coverage_input(now, dets, store)
+            rls = ((store.current("rules") or {"content": {}})["content"] or {}).get("rules", [])
+            # a meglevo (akar kikapcsolt) szabalyok es detektorok szuroi: amit ezek megneveznek, az mar dontes targya
+            covered = [{"query": r.get("query") or r.get("expr") or ""} for r in rls] + dets
+            inp, refs = coverage_input(now, covered, store)
         except (OSError, ValueError, http.client.HTTPException) as e:
             raise ModelError(f"log data unavailable ({type(e).__name__})")
-        ctx = {"refs": refs}
+        ctx = {"refs": refs, "rule_ids": {r.get("id") for r in rls}}
     n_items = len(inp.get("items", inp.get("alerts", [])))
     if name != "overview" and not inp["items"]:
         return {"summary": "", "findings": [], "rejected": []}, 0, 0

@@ -87,7 +87,7 @@ class FindingStore(IsolatedTestCase):
 
 
 class SummaryFindingApi(IsolatedTestCase):
-    def test_no_detector_draft_from_a_summary_finding(self):
+    def test_no_rule_draft_from_a_summary_finding(self):
         from fastapi.testclient import TestClient
         import console
         import runtime
@@ -97,7 +97,7 @@ class SummaryFindingApi(IsolatedTestCase):
                                     "ident": "radarr", "level": "info", "tmpl": "9 new info patterns ...", "hits": 30, "baseline": 0}])
         fid = rt.store.nov_findings("open")[0]["id"]
         c = TestClient(console.create_app(rt, tokens={"read": "r-token", "admin": "a-token"}))
-        r = c.post(f"/api/v1/novelty/{fid}/detector-draft", headers={"Authorization": "Bearer r-token"})
+        r = c.post(f"/api/v1/novelty/{fid}/rule-draft", headers={"Authorization": "Bearer r-token"})
         self.assertEqual(r.status_code, 422)
         self.assertIn("summary finding", r.text)
 

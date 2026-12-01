@@ -2,7 +2,7 @@
 
 Az eszleles a vmalert + Alertmanager dolga; az aiops-console a szabalyokat kezeli (javaslat -> jovahagyas -> revizio -> naplo) es
 kirendereli a vmalert szabaly-fajlt. Ez a modul CSAK ellenoriz es renderel: nem ir fajlt, nem hivja a vmalertet (az a kovetkezo lepes).
-A 'detectors' konfig (sajat motor) ettol fuggetlen, az atallas lepesenkent tortenik.
+A szuro-ellenorzes es a visszateszt a logsql modulban van (a 'detectors' motor kivezetese, 6-7. lepes).
 
 Dokumentum: {"rules": [ {...}, ... ]}. Egy szabaly:
   id (az alertname, pl. ContainerLogFlood), enabled (alap: igaz), kind, interval_min (a csoport kiertekelesi gyakorisaga), for_min,
@@ -18,7 +18,7 @@ import json
 import re
 
 import aiops
-import detectors
+import logsql
 
 KINDS = ("count", "silence", "absent", "raw")
 NOTIFY = ("triage", "direct", "none")
@@ -74,7 +74,7 @@ def check_expr(e):
         return "single quotes and backticks are not allowed outside double-quoted text"
     if ";" in bare:
         return "expr must not contain ';' outside quotes"
-    if not detectors.parens_ok(bare):
+    if not logsql.parens_ok(bare):
         return "unbalanced parentheses in expr"
     if not re.search(r"\|\s*stats\b", bare):
         return "expr needs a stats pipe (vmalert fires for every result row)"
@@ -140,11 +140,11 @@ def validate(doc):
             if m:
                 errs.append(f"{where}: {m}")
             if r.get("evidence"):
-                m = detectors.check_query(r["evidence"])
+                m = logsql.check_query(r["evidence"])
                 if m:
                     errs.append(f"{where}: evidence: {m}")
             continue
-        m = detectors.check_query(r.get("query"))
+        m = logsql.check_query(r.get("query"))
         if m:
             errs.append(f"{where}: {m}")
         gb = r.get("group_by", [])

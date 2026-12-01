@@ -87,7 +87,7 @@ class GuardTests(IsolatedTestCase):
     def test_guard_caps_to_the_detector_severity(self):
         out, notes = aiops.guard_severity([issue(title="NAS timeout")], USER, {"kept": ["x"], "prio": None}, self.vocab, "medium")
         self.assertEqual(out[0]["severity"], "medium")
-        self.assertIn("detector's configured severity (medium)", notes[0])
+        self.assertIn("configured severity of the alert's rule (medium)", notes[0])
         out, _ = aiops.guard_severity([issue(title="NAS timeout", sev="low")], USER, {"kept": ["x"], "prio": None}, self.vocab, "medium")
         self.assertEqual(out[0]["severity"], "low")                                              # sosem emel
         out, _ = aiops.guard_severity([issue(title="NAS timeout")], USER, None, self.vocab, None)
