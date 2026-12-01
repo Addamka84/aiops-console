@@ -192,14 +192,14 @@ class Runtime:
                     if not aiops.validate_known(cand):
                         doc, author = cand, "seed:file"
                     else:
-                        aiops.log(f"a KNOWN_FILE ({path}) ervenytelen, a beepitett alap kerul be")
+                        aiops.log(f"KNOWN_FILE ({path}) is invalid: the built-in default is used", event="config.known_file.invalid", level="warning")
                 except (OSError, ValueError) as e:
-                    aiops.log(f"a KNOWN_FILE nem olvashato: {e}")
+                    aiops.log(f"KNOWN_FILE cannot be read: {e}", event="config.known_file.unreadable", level="warning")
             if doc is None:
                 with open(DEFAULTS_FILE, encoding="utf-8") as f:
                     doc = json.load(f)
             self.store.put("known", doc, author, "initial configuration")
-            aiops.log(f"known-konfig betoltve ({author})")
+            aiops.log(f"known config loaded ({author})", event="config.known.loaded")
         self.sync()
 
     # ---- a konfig valtozasanak felvetele
@@ -252,9 +252,9 @@ class Runtime:
             ids = [r["id"] for r in rows if self._known.classify_idx(f"{r['host']} | {r['ident']} | {r['tmpl']}")[0] == "noise"]
             if ids:
                 n = self.store.nov_dismiss_ids(ids, "system", f"{len(ids)} open finding(s) now covered by a noise rule")
-                aiops.log(f"novelty: {n} nyitott lelet lezarva (a zajszabalyok mar lefedik)")
+                aiops.log(f"novelty: {n} open finding(s) closed (already covered by noise rules)", event="novelty.autoclose", closed=n)
         except Exception as e:  # noqa: BLE001
-            aiops.log(f"novelty: automatikus lezaras sikertelen: {type(e).__name__}: {e}")
+            aiops.log(f"novelty: closing covered findings failed: {type(e).__name__}: {e}", event="novelty.autoclose.failed", level="warning", error=type(e).__name__)
 
     def get_known(self):
         self.sync()

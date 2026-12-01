@@ -183,10 +183,12 @@ def create_app(rt, tokens=None):
 
     for name_, tok_ in tokens.items():
         if tok_ and len(tok_) < 32:
-            aiops.log(f"konzol: a(z) {name_} token rovid ({len(tok_)} jel): legalabb 32 veletlen jelet hasznalj", key=("console_short_token", name_))
+            aiops.log(f"console: the {name_} token is short ({len(tok_)} characters): use at least 32 random characters", key=("console_short_token", name_),
+                      event="console.token.short", level="warning", role=name_)
     _set = [t for t in tokens.values() if t]
     if len(_set) != len(set(_set)):     # azonos tokennel a magasabb szerepkor nyer: a gyengebbnek szant token is admin/operator lenne
-        aiops.log("konzol: ket szerepkornek azonos a tokenje: a magasabb szerepkor ervenyes, adj kulon tokent", key="console_dup_token")
+        aiops.log("console: two roles share one token: the higher role wins, give each role its own token", key="console_dup_token",
+                  event="console.token.duplicate", level="warning")
     fails = collections.defaultdict(collections.deque)   # kliens-cim -> a hibas probak ideje (monoton, mp)
 
     def failure(ip):
@@ -256,7 +258,7 @@ def create_app(rt, tokens=None):
         return resp
 
     def vl_down(e):
-        aiops.log(f"konzol: VictoriaLogs hiba: {type(e).__name__}: {e}", key="console_vl")
+        aiops.log(f"console: VictoriaLogs error: {type(e).__name__}: {e}", key="console_vl", event="console.vl.error", level="error", error=type(e).__name__)
         return "VictoriaLogs query failed (details in the service log)"
 
     def check_key(key):

@@ -78,6 +78,10 @@ All screenshots come from the [demo environment](demo/README.md): synthetic even
   and tokens, guard interventions, alert suppression by reason, notifications, VictoriaLogs requests, rule-sync state and console HTTP requests.
   Label values come from closed lists (no alert text, host names or URLs), and every metric has a series cap, so a bug cannot blow up the metric store.
 - **Secrets stay in environment variables** (tokens, webhook URL); they are never written to the config store and the API never returns them.
+- **Structured log**: every line the service writes is one JSON object (`ts`, `level`, `event`, `msg`, plus fields such as `kind`,
+  `duration_ms`, `alert_key`, `error`), passed through the secret filter; uvicorn's own lines use the same format. `event` is a fixed
+  dotted name (`job.done`, `alert.suppressed`, `llm.endpoint.down`, …) to filter and alert on. `LOG_FORMAT=text` gives the plain
+  `<time> <message>` lines instead.
 
 - **Auto AI Supervisor (v2.0-alpha, off by default)**: a periodic, **read-only** review of the service state (alerts, incidents, detectors, novelty findings,
   proposals) by a *separate* model (OpenAI-compatible endpoint: `SUPERVISOR_URL`, `SUPERVISOR_MODEL`, key in the environment variable `SUPERVISOR_KEY` only),

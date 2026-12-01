@@ -200,7 +200,7 @@ def run_once(now=None):
                     break
         except (OSError, ValueError) as e:
             st.update(last_eval=aiops.iso(now), error=f"{type(e).__name__}: {e}"[:200])
-            aiops.log(f"detektor {d['id']}: kiertekeles sikertelen: {e}", key=f"det_{d['id']}")
+            aiops.log(f"detector {d['id']}: evaluation failed: {e}", key=f"det_{d['id']}", event="detector.eval.failed", level="error", detector=d["id"])
 
 
 def run_loop():
@@ -210,7 +210,7 @@ def run_loop():
             if aiops.CFG["DETECTOR_MODE"] == "on":
                 run_once()
         except Exception as e:  # noqa: BLE001
-            aiops.log(f"detektor-ciklus hiba: {type(e).__name__}: {e}", key="det_loop")
+            aiops.log(f"detector loop error: {type(e).__name__}: {e}", key="det_loop", event="detector.loop.error", level="error", error=type(e).__name__)
         lifecycle.sleep(max(30, aiops.CFG["DETECTOR_INTERVAL_S"]))
 
 

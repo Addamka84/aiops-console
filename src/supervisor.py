@@ -964,7 +964,7 @@ def run_once(store, now=None, model=None):
                 tasks[name] = {"status": "ok", "items": n_items, "tokens": tok, "findings": len(part["findings"]), "rejected": len(part["rejected"])}
             except ModelError as e:
                 tasks[name] = {"status": "error", "error": str(e)[:200]}
-                aiops.log(f"supervisor: {name}: {e}", key=("sup_err", name))
+                aiops.log(f"supervisor: {name}: {e}", key=("sup_err", name), event="supervisor.task.failed", level="warning", task=name)
         sts = {t["status"] for t in tasks.values()}
         status = "error" if sts == {"error"} else "ok" if sts <= {"ok"} else "budget" if sts <= {"ok", "budget"} else "partial"
         if not tasks:
@@ -980,7 +980,8 @@ def run_once(store, now=None, model=None):
                 made, skipped = make_proposals(store, findings[:MAX_TOTAL_FINDINGS], now)   # a SZURETLEN, validalt talalatokbol (a titokszuro pl. egy hosszu detektor-id-t is lecserelne)
             except Exception as e:  # noqa: BLE001 - a javaslat-beadas hibaja ne vesse el a jelentest
                 made, skipped = [], [{"title": "-", "reason": f"proposal step failed: {type(e).__name__}"}]
-                aiops.log(f"supervisor: javaslat-beadas hiba: {type(e).__name__}: {e}", key="sup_prop")
+                aiops.log(f"supervisor: filing proposals failed: {type(e).__name__}: {e}", key="sup_prop", event="supervisor.proposals.failed", level="error",
+                          error=type(e).__name__)
             report["proposals"], report["proposals_skipped"] = made, skipped
             if made:
                 report["summary"] = (report["summary"] + f" Filed {len(made)} proposal(s) for approval.").strip()[:1500]
@@ -1020,7 +1021,7 @@ def run_loop(store):
                 RUN_NOW.clear()
                 run_once(store)
         except Exception as e:  # noqa: BLE001 - a supervisor hibaja sosem erinti a triazst
-            aiops.log(f"supervisor-ciklus hiba: {type(e).__name__}: {e}", key="sup_loop")
+            aiops.log(f"supervisor loop error: {type(e).__name__}: {e}", key="sup_loop", event="supervisor.loop.error", level="error", error=type(e).__name__)
         RUN_NOW.wait(30)
 
 

@@ -45,7 +45,7 @@ def _set(state, message, **kw):
     with _STATE_LOCK:
         STATE.update(state=state, message=str(message)[:500], ts=aiops.iso(aiops.utcnow()), **kw)
         snap = dict(STATE)
-    aiops.log(f"rules-sync: {state}: {message}", key="rules_sync")
+    aiops.log(f"rules-sync: {state}: {message}", key="rules_sync", event=f"rules.sync.{state}", level="error" if state == "error" else "info")
     return snap
 
 

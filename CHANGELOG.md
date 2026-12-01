@@ -4,6 +4,13 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.47] - 2026-12-01
+
+### Structured (JSON) log
+- **Why:** the service log was free text without levels, in unaccented Hungarian, so it could only be searched with hand-written patterns; numbers such as a job's duration had to be cut out of the text, and a SIEM or log pipeline could not use it as is.
+- **What changed:** each line is now one JSON object: `ts`, `level` (debug, info, warning, error), `event` (a fixed dotted name such as `job.done`, `alert.suppressed`, `llm.endpoint.down`, `notify.failed`, `rules.sync.error`), `msg` (now in English) and fields where they mean something (`kind`, `alert_key`, `duration_ms`, `issues`, `endpoint`, `reason`, `error`, …). Text and text fields pass the secret filter; empty fields are left out. uvicorn's own warnings and errors use the same format (`event: http.server`). `LOG_FORMAT=text` gives the old one-line form. A source test makes every `log()` call name an event with a valid level.
+- **Trade-off:** `docker logs` shows JSON by default. Searches written for the old Hungarian texts no longer match (no alert rule used them). After the update the novelty detector sees the console's own lines as new patterns once.
+
 ## [2.0.0-alpha.46] - 2026-12-01
 
 ### Database schema version and a tamper-evident audit log

@@ -153,7 +153,7 @@ def _migrate(store):
         return
     before, after = store.nov_rekey(lambda r: (_key(dict(r, tmpl=normalize(r["tmpl"]))), normalize(r["tmpl"])))
     store.nov_set_meta("norm", NORM_VERSION)
-    aiops.log(f"ujdonsag-eszleles: sablonkepzes v{NORM_VERSION}, {before} minta -> {after}")
+    aiops.log(f"novelty: template version v{NORM_VERSION}, {before} patterns -> {after}", event="novelty.rekey", before=before, after=after)
 
 
 # ---------------------------------------------------------------- alapvonal feltoltese (elozmenybol)
@@ -182,7 +182,7 @@ def _backfill_chunk(store, now):
     if stop >= end:
         store.nov_set_meta("backfill", "done")
         STATE["backfill"] = "done"
-        aiops.log(f"ujdonsag-eszleles: alapvonal kesz ({store.nov_counts()['patterns']} minta)")
+        aiops.log(f"novelty: baseline ready ({store.nov_counts()['patterns']} patterns)", event="novelty.baseline.ready")
     else:
         store.nov_set_meta("bf_next", aiops.iso(stop))
 
@@ -195,7 +195,7 @@ def _backfill_failed(store, now):
         store.nov_set_meta("backfill", "failed")
         store.nov_set_meta("learn_until", aiops.iso(until))
         STATE["backfill"] = "failed"
-        aiops.log("ujdonsag-eszleles: az elozmeny-feltoltes nem sikerult, tanulasi idoszak indul")
+        aiops.log("novelty: the backfill failed, a learning period starts", event="novelty.backfill.failed", level="warning")
 
 
 # ---------------------------------------------------------------- elo feldolgozas
@@ -336,10 +336,10 @@ def step(store, known, now=None):
         STATE["error"] = ""
     except (OSError, ValueError) as e:
         STATE["error"] = f"{type(e).__name__}: {e}"[:200]
-        aiops.log(f"ujdonsag-eszleles: lekerdezes sikertelen: {e}", key="novelty")
+        aiops.log(f"novelty: query failed: {e}", key="novelty", event="novelty.query.failed", level="warning", error=type(e).__name__)
     except Exception as e:  # noqa: BLE001 - a hatterszal ne haljon meg
         STATE["error"] = f"{type(e).__name__}: {e}"[:200]
-        aiops.log(f"ujdonsag-eszleles: varatlan hiba: {type(e).__name__}: {e}", key="novelty")
+        aiops.log(f"novelty: unexpected error: {type(e).__name__}: {e}", key="novelty", event="novelty.error", level="error", error=type(e).__name__)
 
 
 def run_loop(store, get_known, period_s=20):
@@ -348,7 +348,7 @@ def run_loop(store, get_known, period_s=20):
         try:
             step(store, get_known())
         except Exception as e:  # noqa: BLE001
-            aiops.log(f"ujdonsag-ciklus hiba: {type(e).__name__}: {e}", key="novelty_loop")
+            aiops.log(f"novelty loop error: {type(e).__name__}: {e}", key="novelty_loop", event="novelty.loop.error", level="error", error=type(e).__name__)
         lifecycle.sleep(period_s)
 
 

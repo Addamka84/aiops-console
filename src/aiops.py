@@ -20,6 +20,7 @@ import contextlib
 import datetime as dt
 import http.client
 import json
+import logging
 import os
 import queue
 import re
@@ -121,7 +122,7 @@ CFG = {
     "RULES_SYNC": os.environ.get("RULES_SYNC", "off"),                           # on | off
     "RULES_SYNC_TIMEOUT_S": _env_int("RULES_SYNC_TIMEOUT_S", 40),                # mp: a reload utani ellenorzes idokerete
 }
-__version__ = "2.0.0-alpha.46"
+__version__ = "2.0.0-alpha.47"
 # A kornyezeti valtozokbol szarmazo alapertekek (a konzolbol szerkesztett felulirasok ezekre rakodnak ra).
 ENV_CFG = {k: (list(v) if isinstance(v, list) else v) for k, v in CFG.items()}
 
@@ -189,15 +190,59 @@ SCHEMA = {
 SEVERITIES = ["info", "low", "medium", "high", "critical"]
 
 _log_last = {}
+# Naplo formatuma (P1/5): "json" (alap; egy sor egy objektum: ts, level, event, msg + mezok) vagy "text" (a regi, ember-olvashato sor).
+LOG_FORMAT = os.environ.get("LOG_FORMAT", "json").strip().lower()
+LOG_LEVELS = ("debug", "info", "warning", "error")
+_LOG_RESERVED = ("ts", "level", "event", "msg")
 
 
-def log(msg, key=None):
-    """Naplo; azonos kulcsu uzenet csak valtozaskor kerul ki (ne zajongjon a konzol)."""
+def log_record(msg, event, level, fields):
+    """A JSON-naplosor (dict). A szoveg es a szoveges mezok a titokszuron mennek at; a None mezok kimaradnak."""
+    rec = {"ts": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+           "level": level if level in LOG_LEVELS else "info", "event": event or "log", "msg": redact(str(msg))}
+    for k, v in fields.items():
+        if v is None or k in _LOG_RESERVED:
+            continue
+        rec[k] = v if isinstance(v, (bool, int, float)) else redact(str(v))[:500]
+    return rec
+
+
+class LogFormatter(logging.Formatter):
+    """A Python logging (uvicorn) sorai a konzol sajat naplo-formatumaban (LOG_FORMAT): event 'http.server', a logger neve mezokent."""
+
+    def format(self, record):
+        lvl = {"DEBUG": "debug", "INFO": "info", "WARNING": "warning"}.get(record.levelname, "error")
+        fields = {"logger": record.name}
+        if record.exc_info and record.exc_info[0] is not None:
+            fields["error"] = record.exc_info[0].__name__
+            fields["detail"] = str(record.exc_info[1])
+        rec = log_record(record.getMessage(), "http.server", lvl, fields)
+        if LOG_FORMAT == "text":
+            return f"{rec['ts']} {'' if lvl == 'info' else lvl.upper() + ' '}{rec['msg']}"
+        return json.dumps(rec, ensure_ascii=False)
+
+
+UVICORN_LOG_CONFIG = {
+    "version": 1, "disable_existing_loggers": False,
+    "formatters": {"aiops": {"()": "aiops.LogFormatter"}},
+    "handlers": {"default": {"class": "logging.StreamHandler", "formatter": "aiops", "stream": "ext://sys.stdout"}},
+    "loggers": {"uvicorn": {"handlers": ["default"], "level": "WARNING", "propagate": False},
+                "uvicorn.error": {"handlers": ["default"], "level": "WARNING", "propagate": False}},
+}
+
+
+def log(msg, key=None, *, event="", level="info", **fields):
+    """Naplo. event: allando, angol, pontokkal tagolt nev (pl. 'job.done'), erre lehet szurni es riasztani; level: debug|info|warning|error;
+    a tovabbi kulcsszavas argumentumok mezok (pl. duration_ms, alert_key, error). Azonos kulcsu (key) uzenet csak valtozaskor kerul ki."""
     if key is not None:
         if _log_last.get(key) == msg:
             return
         _log_last[key] = msg
-    print(dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), msg, flush=True)
+    rec = log_record(msg, event, level, fields)
+    if LOG_FORMAT == "text":
+        print(rec["ts"], ("" if rec["level"] == "info" else rec["level"].upper() + " ") + rec["msg"], flush=True)
+    else:
+        print(json.dumps(rec, ensure_ascii=False), flush=True)
 
 
 def utcnow():
@@ -1043,7 +1088,7 @@ def _auth(url=None):
     if not CFG["LLM_API_KEY"]:
         return {}
     if url is not None and not llm_host_allowed(url):
-        log(f"az API-kulcs nem megy ide (nem engedelyezett hoszt; ALLOWED_LLM_HOSTS): {_hostport(url)[1]}", key=("nokey", url))
+        log(f"API key withheld: host not allowed (ALLOWED_LLM_HOSTS): {_hostport(url)[1]}", key=("nokey", url), event="llm.key.withheld", level="warning")
         return {}
     return {"Authorization": "Bearer " + CFG["LLM_API_KEY"]}
 
@@ -1083,7 +1128,8 @@ class EndpointPool:
             ep["down_until"] = time.monotonic() + wait
             ep["state"] = "down"
             ep["why"] = str(reason)[:200]
-        log(f"Ollama vegpont lent: {ep['url']} ({reason}); kovetkezo probalkozas {int(wait)} mp mulva", key=("ep", ep["url"]))
+        log(f"LLM endpoint down: {ep['url']} ({reason}); next try in {int(wait)} s", key=("ep", ep["url"]), event="llm.endpoint.down", level="warning",
+                endpoint=ep["url"], retry_s=int(wait))
 
     def pick(self):
         """Az elso elerheto vegpont, vagy None. A lent levoket nem probalja a visszalepesi ido lejarta elott."""
@@ -1094,7 +1140,7 @@ class EndpointPool:
             ok, why = self._probe(ep)
             if ok:
                 if ep["state"] != "up":
-                    log(f"Ollama vegpont elerheto: {ep['url']}", key=("ep", ep["url"]))
+                    log(f"LLM endpoint up: {ep['url']}", key=("ep", ep["url"]), event="llm.endpoint.up", endpoint=ep["url"])
                 with self._lock:
                     ep["fails"], ep["state"], ep["why"] = 0, "up", ""
                 return ep
@@ -1120,7 +1166,8 @@ class EndpointPool:
                         ep["fails"] = max(ep["fails"], 1)
                     ep["state"] = "down"
                     ep["down_until"] = max(ep["down_until"], time.monotonic() + max(15, CFG["ENDPOINT_CHECK_S"]))
-            log(f"Ollama vegpont elerheto: {ep['url']}" if ok else f"Ollama vegpont lent: {ep['url']} ({why})", key=("epcheck", ep["url"]))
+            log(f"LLM endpoint up: {ep['url']}" if ok else f"LLM endpoint down: {ep['url']} ({why})", key=("epcheck", ep["url"]),
+                event="llm.endpoint.up" if ok else "llm.endpoint.down", level="info" if ok else "warning", endpoint=ep["url"])
 
     def status(self):
         now = time.monotonic()
@@ -1237,13 +1284,13 @@ def review_stats(known, raw, t_from, t_to):
             "kept_lines": a["kept_lines"],
         })
     except Exception as e:  # noqa: BLE001
-        log(f"statisztika (szuro) sikertelen: {type(e).__name__}: {e}", key="stats")
+        log(f"review stats (filters) failed: {type(e).__name__}: {e}", key="stats", event="stats.failed", level="warning", error=type(e).__name__)
     try:
         tot = window_totals(t_from, t_to)
         stats["window_lines"] = sum(tot.values())
         stats["by_source"] = tot
     except (OSError, ValueError) as e:
-        log(f"statisztika (osszes sor) sikertelen: {e}", key="stats")
+        log(f"review stats (all lines) failed: {e}", key="stats", event="stats.failed", level="warning", error=type(e).__name__)
     return stats
 
 
@@ -1346,7 +1393,7 @@ def item_evidence(job, known, t_from, t_to):
                 else:
                     suppressed += x["hits"]
         except (OSError, ValueError) as e:
-            log(f"detektor-bizonyitek lekerdezese sikertelen: {e}", key="alert_evidence")
+            log(f"detector evidence query failed: {e}", key="alert_evidence", event="evidence.query.failed", level="warning", error=type(e).__name__)
             return None
         return {"kept": kept, "suppressed": suppressed, "total": total, "incomplete": len(rows) >= EVIDENCE_ROWS}
     targets = [lab for lab in job.get("alert_labels", []) if lab.get("alertname") == "JournaldCritical"
@@ -1380,7 +1427,7 @@ def item_evidence(job, known, t_from, t_to):
                     suppressed += n
                     incomplete = incomplete or p <= 2
     except (OSError, ValueError) as e:
-        log(f"riasztas-bizonyitek lekerdezese sikertelen: {e}", key="alert_evidence")
+        log(f"alert evidence query failed: {e}", key="alert_evidence", event="evidence.query.failed", level="warning", error=type(e).__name__)
         return None
     return {"kept": kept, "suppressed": suppressed, "total": total, "prio": prio, "incomplete": incomplete}
 
@@ -1416,13 +1463,13 @@ def _run_job(job, known, pool, dry_run=False, model=None, replay=False):
         reason = f"all {evidence['suppressed']} triggering log lines are covered by noise rules, snoozes or known issues"
         if replay:
             return {"kind": job["kind"], "skipped": reason, "window": f"{iso(t_from)}..{iso(t_to)}", "model": model or CFG["MODEL"]}
-        log(f"incidens kihagyva ({job.get('key', '')}): {reason}")
+        log(f"incident skipped ({job.get('key', '')}): {reason}", event="job.skipped", kind=job["kind"], alert_key=job.get("key", ""))
         if not dry_run:
             try:
                 vl_insert([{"_time": iso(utcnow()), "pipeline": "ai", "kind": "incident_skipped", "alert": job.get("alert_text", ""),
                             "alert_key": job.get("key", ""), "reason": reason, "_msg": f"[aiops] incident skipped: {reason}"}])
             except OSError as e:
-                log(f"VictoriaLogs iras sikertelen: {e}", key="vl_insert")
+                log(f"VictoriaLogs write failed: {e}", key="vl_insert", event="vl.insert.failed", level="error", error=type(e).__name__)
         STATUS["last_skipped_incident"] = {"at": iso(utcnow()), "alert": job.get("alert_text", ""), "reason": reason}
         return "skipped"
     ep = pool.pick()
@@ -1458,14 +1505,14 @@ def _run_job(job, known, pool, dry_run=False, model=None, replay=False):
         try:
             extra = DIGEST_EXTRAS(t_from, t_to) or None  # pl. az ujdonsag-eszlelo leletei; a hiba nem rontja el a munkat
         except Exception as e:  # noqa: BLE001
-            log(f"digest-kiegeszites sikertelen: {type(e).__name__}: {e}", key="digest_extras")
+            log(f"digest extras failed: {type(e).__name__}: {e}", key="digest_extras", event="digest.extras.failed", level="warning", error=type(e).__name__)
     try:
         raw = collect(t_from, t_to)
         user = redact(build_input(known, t_from, t_to, extra, raw=raw))   # a naplo titkai (token=, Bearer, URL-ben jelszo) ne keruljenek a modellhez
     except (OSError, ValueError) as e:
         if replay:
             raise ReplayError(f"VictoriaLogs query failed: {e}")
-        log(f"VictoriaLogs lekerdezes sikertelen: {e}", key="vl_query")
+        log(f"VictoriaLogs query failed: {e}", key="vl_query", event="vl.query.failed", level="error", error=type(e).__name__)
         return "retry"
     stats = review_stats(known, raw, t_from, t_to)
     t0 = time.monotonic()
@@ -1545,12 +1592,14 @@ def _run_job(job, known, pool, dry_run=False, model=None, replay=False):
         try:
             vl_insert(events)
         except OSError as e:
-            log(f"VictoriaLogs iras sikertelen: {e}", key="vl_insert")
+            log(f"VictoriaLogs write failed: {e}", key="vl_insert", event="vl.insert.failed", level="error", error=type(e).__name__)
             return "retry"
     if not dry_run and should_notify(result):
         send_notification(build_notification(result))  # az ertesites hibaja soha nem rontja el a munkat
     STATUS["last_" + job["kind"]] = result
-    log(f"{job['kind']} kesz ({secs}s, {len(issues)} ugy, {len(dropped)} ismert eldobva, vegpont {ep['url']})")
+    log(f"{job['kind']} done ({secs}s, {len(issues)} issue(s), {len(dropped)} known dropped, endpoint {ep['url']})", event="job.done",
+        kind=job["kind"], duration_ms=int(secs * 1000), issues=len(issues), known_dropped=len(dropped), endpoint=ep["url"],
+        alert_key=job.get("key") or None)
     return "done"
 
 
@@ -1588,7 +1637,7 @@ def ground_issues(issues, user):
         removed += len(i.get("hosts", [])) - len(hosts)
         out.append(dict(i, hosts=hosts))
     if removed:
-        log(f"megalapozas: {removed} a bemenetben nem szereplo nev eltavolitva a modell kimenetebol", key="grounding")
+        log(f"grounding: removed {removed} name(s) that are not in the input from the model output", key="grounding", event="guard.grounding", removed=removed)
     return out, removed
 
 
@@ -1644,7 +1693,7 @@ def guard_cause(issues, user):
             basis, quote = "inferred", ""
         out.append(dict(i, cause_quote=quote, cause_basis=basis))
     if notes:
-        log("ok-megalapozas: " + "; ".join(notes), key="cause_grounding")
+        log("cause grounding: " + "; ".join(notes), key="cause_grounding", event="guard.cause", notes=len(notes))
     return out, notes
 
 
@@ -1968,7 +2017,7 @@ def guard_focus(issues, anchors, summary=""):
         hosts = {str(h).lower() for h in i.get("hosts", [])}
         rel.append(bool(anchors & toks) or bool(anchors & hosts))
     if not any(rel):
-        log("fokusz: egyik ugy sem nevezi meg a riasztas hosztjat / szolgaltatasat, valtozatlan", key="guard_focus")
+        log("focus: no issue names the alert's host or service, output unchanged", key="guard_focus", event="guard.focus")
         return issues, [], summary, []
     kept, side = [], []
     for i, r in zip(issues, rel):
@@ -2037,7 +2086,7 @@ def guard_severity(issues, user, evidence, vocab, det_cap=None, thin=None):
         out.append(i)
     notes = list(dict.fromkeys(notes))
     if notes:
-        log(f"vedelem: {len(notes)} megjegyzes ({'; '.join(notes)})", key="guard_severity")
+        log(f"guard: {len(notes)} note(s) ({'; '.join(notes)})", key="guard_severity", event="guard.severity", notes=len(notes))
     return out, notes
 
 
@@ -2094,7 +2143,8 @@ def send_notification(payload):
                 r.read()
             STATUS["last_notify"] = {"ok": True, "at": iso(utcnow()), "kind": payload.get("kind")}
             metrics.NOTIFICATIONS.inc(kind=payload.get("kind") or "", outcome="ok")
-            log(f"ertesites elkuldve (HA webhook): {payload.get('kind')} / {payload.get('severity')}")
+            log(f"notification sent (HA webhook): {payload.get('kind')} / {payload.get('severity')}", event="notify.sent",
+                kind=payload.get("kind"), severity=payload.get("severity"))
             return True
         except Exception as e:  # noqa: BLE001 - az ertesites hibaja nem erintheti a munkat
             err = e
@@ -2102,7 +2152,7 @@ def send_notification(payload):
                 break
     STATUS["last_notify"] = {"ok": False, "at": iso(utcnow()), "kind": payload.get("kind"), "error": type(err).__name__}
     metrics.NOTIFICATIONS.inc(kind=payload.get("kind") or "", outcome="error")
-    log(f"ertesites sikertelen: {type(err).__name__}: {err}", key="notify_fail")
+    log(f"notification failed: {type(err).__name__}: {err}", key="notify_fail", event="notify.failed", level="error", error=type(err).__name__)
     return False
 
 
@@ -2168,7 +2218,8 @@ def job_from_head(head):
                     corr = correlation.analyze(TOPOLOGY, citems)
                     notes.append("the correlation was recomputed from today's topology")
             except Exception as e:  # noqa: BLE001 - korrelacio nelkul is visszajatszhato
-                log(f"visszajatszas: a korrelacio ujraszamolasa sikertelen: {type(e).__name__}: {e}", key="replay_corr")
+                log(f"replay: recomputing the correlation failed: {type(e).__name__}: {e}", key="replay_corr", event="replay.correlation.failed", level="warning",
+                error=type(e).__name__)
     job.update(key=(meta or {}).get("key", "") if isinstance(meta, dict) else "", alert_text=str(head.get("alert", "")),
                alert_labels=[lab for it in items for lab in it["alert_labels"]][:4], items=items, correlation=corr)
     if len(items) == 1 and items[0]["detector"]:
@@ -2244,7 +2295,7 @@ def save_state(s):
             json.dump(s, f)
         os.replace(tmp, CFG["STATE_FILE"])
     except OSError as e:
-        log(f"allapot mentese sikertelen: {e}", key="state_save")
+        log(f"saving the state failed: {e}", key="state_save", event="state.save.failed", level="error", error=type(e).__name__)
 
 
 def schedule_digest(state, now):
@@ -2257,7 +2308,7 @@ def schedule_digest(state, now):
             "kind": "digest", "created": time.time(), "attempts": 0,
             "window_from": iso(now - dt.timedelta(hours=CFG["DIGEST_HOURS"])), "window_to": iso(now),
         })
-        log(f"napi osszefoglalo utemezve ({today})")
+        log(f"daily digest scheduled ({today})", event="digest.scheduled", day=str(today))
 
 
 def parse_vl_time(s):
@@ -2289,7 +2340,7 @@ def poll_incidents(state, now, known=None):
     try:
         rows = vl_query(f'_time:>{since} appname:=alert alert_status:firing | sort by (_time) | fields _time, alertname, alert_root, alert_count, alerts, _msg')
     except (OSError, ValueError) as e:
-        log(f"VictoriaLogs lekerdezes sikertelen (riasztasok): {e}", key="vl_alerts")
+        log(f"VictoriaLogs query failed (alerts): {e}", key="vl_alerts", event="vl.query.failed", level="error", error=type(e).__name__)
         return
     for r in rows:
         try:
@@ -2304,19 +2355,21 @@ def poll_incidents(state, now, known=None):
         if alerts_log_only(r.get("alerts", "")):             # 'notify: none' szabaly: a riasztas mar a tarban van (appname:alert), triazs nincs
             STATUS["log_only_alerts"] = STATUS.get("log_only_alerts", 0) + 1
             metrics.ALERTS_SUPPRESSED.inc(reason="log_only")
-            log(f"riasztas csak naplozva (notify: none): {key}", key=("log_only", key))
+            log(f"alert only logged (notify: none): {key}", key=("log_only", key), event="alert.suppressed", reason="log_only", alert_key=key)
             continue
         ki = known.alert_issue(r.get("_msg", "")) if known is not None else None
         if ki is not None:                                    # ismert ugy (match_alert): nincs incidens, es a korrelacioba sem kerul be
             STATUS["known_issue_alerts"] = STATUS.get("known_issue_alerts", 0) + 1
             metrics.ALERTS_SUPPRESSED.inc(reason="known_issue")
-            log(f"riasztas ismert ugy ({ki['id']}): csak naplozva, nincs incidens: {key}", key=("known_alert", key))
+            log(f"alert is a known issue ({ki['id']}): logged only, no incident: {key}", key=("known_alert", key), event="alert.suppressed",
+                reason="known_issue", alert_key=key, known_issue=ki["id"])
             continue
         mw = in_maintenance(r.get("_msg", ""), alert_labels(r.get("alerts", ""), r.get("alertname", "")))
         if mw is not None:                                    # karbantartasi ablak: nincs incidens, nincs korrelacio
             STATUS["maintenance_suppressed"] = STATUS.get("maintenance_suppressed", 0) + 1
             metrics.ALERTS_SUPPRESSED.inc(reason="maintenance")
-            log(f"riasztas karbantartasi ablakban ({mw['id']}): csak naplozva, nincs incidens: {key}", key=("maint_alert", key))
+            log(f"alert in a maintenance window ({mw['id']}): logged only, no incident: {key}", key=("maint_alert", key), event="alert.suppressed",
+                reason="maintenance", alert_key=key, window=mw["id"])
             continue
         firings = note_firing(state, key)                     # minden tuzeles szamit (a 30 perces szuneteltetes alatt is): ebbol latszik a flapping
         last_seen = state["recent_alert_keys"].get(key, 0)   # (nem 'last': az az utolso esemeny ideje, kulon valtozo kell)
@@ -2325,7 +2378,7 @@ def poll_incidents(state, now, known=None):
             continue  # ugyanaz a riasztas 30 percen belul: nem triazsoljuk ujra
         state["incident_times"] = [t for t in state["incident_times"] if time.time() - t < 3600]
         if len(state["incident_times"]) >= CFG["MAX_INCIDENTS_PER_HOUR"]:
-            log("incidens-korlat elerve (ora), a tobbi kimarad", key="incident_cap")
+            log("incident cap reached (per hour): the rest is skipped", key="incident_cap", event="alert.suppressed", level="warning", reason="incident_cap")
             metrics.ALERTS_SUPPRESSED.inc(reason="incident_cap")
             continue
         labels = alert_labels(r.get("alerts", ""), r.get("alertname", ""))
@@ -2333,16 +2386,17 @@ def poll_incidents(state, now, known=None):
         if suppress:
             STATUS["flapping_suppressed"] = STATUS.get("flapping_suppressed", 0) + 1
             metrics.ALERTS_SUPPRESSED.inc(reason="flapping")
-            log(f"flapping riasztas kihagyva ({firings} tuzeles / {CFG['FLAP_WINDOW_H']} ora): {key}")
+            log(f"flapping alert skipped ({firings} firings / {CFG['FLAP_WINDOW_H']} h): {key}", event="alert.suppressed", reason="flapping",
+                alert_key=key, firings=firings)
             try:
                 vl_insert([{"_time": iso(utcnow()), "pipeline": "ai", "kind": "alert_flapping", "alert_key": key, "firings": str(firings),
                             "_msg": f"[aiops] flapping alert skipped: {key} fired {firings} times in {CFG['FLAP_WINDOW_H']} h"}])
             except OSError as e:
-                log(f"VictoriaLogs iras sikertelen: {e}", key="vl_insert")
+                log(f"VictoriaLogs write failed: {e}", key="vl_insert", event="vl.insert.failed", level="error", error=type(e).__name__)
             continue
         state["recent_alert_keys"][key] = time.time()
         queue_alert(state, now, key, r.get("_msg", "") + note, labels, None)
-        log(f"riasztas elemkent sorba allitva: {key}")
+        log(f"alert queued: {key}", event="alert.queued", alert_key=key)
 
 
 def queue_alert(state, now, key, text, labels, detector):
@@ -2380,7 +2434,7 @@ def _make_incident_job(state, now, items):
     state["incident_times"].append(time.time())
     state["pending"].append(job)
     metrics.INCIDENTS.inc(correlated="true" if len(items) > 1 else "false")
-    log(f"incidens utemezve: {first['key']} ({len(items)} riasztas)")
+    log(f"incident scheduled: {first['key']} ({len(items)} alert(s))", event="incident.scheduled", alert_key=first["key"], alerts=len(items))
 
 
 def flush_alerts(state, now):
@@ -2410,7 +2464,7 @@ def in_maintenance(text, labels):
         vals = [str(v) for lab in (labels or []) for k, v in lab.items() if k != "alertname"]
         return maintenance.match(TOPOLOGY, text, vals)
     except Exception as e:  # noqa: BLE001 - a karbantartas-ellenorzes hibaja nem nyelhet el riasztast
-        log(f"karbantartas-ellenorzes hiba: {type(e).__name__}: {e}", key="maint_err")
+        log(f"maintenance check failed: {type(e).__name__}: {e}", key="maint_err", event="maintenance.check.failed", level="error", error=type(e).__name__)
         return None
 
 
@@ -2436,12 +2490,14 @@ def poll_detectors(state, now):
         mw = in_maintenance(text, [{"v": v} for v in (group or {}).values()])
         if mw is not None:                                    # karbantartasi ablak: a talalat csak naplozva (triage es direct sem)
             STATUS["maintenance_suppressed"] = STATUS.get("maintenance_suppressed", 0) + 1
-            log(f"detektor-talalat karbantartasi ablakban ({mw['id']}): csak naplozva: {d['id']} {group}", key=("maint_det", key))
+            log(f"detector hit in a maintenance window ({mw['id']}): logged only: {d['id']} {group}", key=("maint_det", key),
+                event="detector.suppressed", reason="maintenance", detector=d["id"], window=mw["id"])
             continue
         if action == "triage":
             state["incident_times"] = [t for t in state["incident_times"] if time.time() - t < 3600]
             if len(state["incident_times"]) >= CFG["MAX_INCIDENTS_PER_HOUR"]:
-                log("incidens-korlat elerve (ora), a detektor-talalat kimarad", key="incident_cap")
+                log("incident cap reached (per hour): the detector hit is skipped", key="incident_cap", event="detector.suppressed", level="warning",
+                    reason="incident_cap")
                 continue
             queue_alert(state, now, key, text, [], {"id": d["id"], "name": d["name"], "query": d["query"], "mode": d["mode"], "group": group,
                                                     "window_min": d["window_min"]})
@@ -2450,12 +2506,12 @@ def poll_detectors(state, now):
                                "message": text[:700], "issue_count": 1, "all_clear": False, "model": ""})
         state["recent_alert_keys"][key] = time.time()
         DETECTOR_STATUS.setdefault(d["id"], {})["last_fired"] = iso(now)
-        log(f"detektor tuzelt: {d['id']} ({action}) {group}")
+        log(f"detector fired: {d['id']} ({action}) {group}", event="detector.fired", detector=d["id"], action=action)
         try:
             vl_insert([{"_time": iso(utcnow()), "pipeline": "ai", "kind": "detector", "detector": d["id"], "name": d["name"], "action": action,
                         "severity": d["severity"], "group": json.dumps(group, ensure_ascii=False), "hits": str(hit["hits"]), "_msg": text}])
         except OSError as e:
-            log(f"VictoriaLogs iras sikertelen: {e}", key="vl_insert")
+            log(f"VictoriaLogs write failed: {e}", key="vl_insert", event="vl.insert.failed", level="error", error=type(e).__name__)
 
 
 def expire_jobs(state):
@@ -2463,7 +2519,7 @@ def expire_jobs(state):
     for j in state["pending"]:
         ttl = CFG["DIGEST_JOB_TTL_S"] if j["kind"] == "digest" else CFG["INCIDENT_JOB_TTL_S"]
         if time.time() - j["created"] > ttl:
-            log(f"lejart munka eldobva: {j['kind']} {j.get('key', '')}")
+            log(f"expired job dropped: {j['kind']} {j.get('key', '')}", event="job.expired", level="warning", kind=j["kind"], alert_key=j.get("key") or None)
             metrics.JOBS.inc(kind=j["kind"], outcome="expired")
         else:
             keep.append(j)
@@ -2473,7 +2529,7 @@ def expire_jobs(state):
 def notify_test():
     """Teszt-ertesites a HA webhookon at. -> True ha elment."""
     if not CFG["HA_WEBHOOK_URL"]:
-        log("HA_WEBHOOK_URL nincs beallitva")
+        log("HA_WEBHOOK_URL is not set", event="notify.not_configured", level="warning")
         return False
     return send_notification({"kind": "test", "severity": "info", "title": "AIOps test",
                               "message": "The AIOps notification chain works (aiops -> Home Assistant -> phone).",
@@ -2502,7 +2558,7 @@ def endpoint_check_loop():
         try:
             endpoint_check_tick()
         except Exception as e:  # noqa: BLE001 - a szal nem halhat meg
-            log(f"vegpont-ellenorzes hiba: {type(e).__name__}: {e}", key="ep_check")
+            log(f"endpoint check failed: {type(e).__name__}: {e}", key="ep_check", event="llm.endpoint.check.failed", level="error", error=type(e).__name__)
         lifecycle.sleep(5)
 
 
@@ -2538,7 +2594,8 @@ def flush_audit(store):
             vl_insert(evs)
         except OSError as e:
             metrics.AUDIT_SHIPPED.inc(len(batch), outcome="error")
-            log(f"audit-masolat a VictoriaLogsba sikertelen ({len(batch)} esemeny, ujraprobalja): {e}", key="audit_ship")
+            log(f"audit copy to VictoriaLogs failed ({len(batch)} event(s), will retry): {e}", key="audit_ship", event="audit.copy.failed", level="warning",
+                events=len(batch), error=type(e).__name__)
             return
         with AUDIT_LOCK:
             del AUDIT_OUT[:len(batch)]
@@ -2553,7 +2610,7 @@ def flush_audit(store):
             _AUDIT_ANCHOR["hash"] = head["hash"]
         _AUDIT_ANCHOR["last"] = time.monotonic()
     except Exception as e:  # noqa: BLE001
-        log(f"audit-horgony irasa sikertelen: {type(e).__name__}: {e}", key="audit_anchor")
+        log(f"writing the audit anchor failed: {type(e).__name__}: {e}", key="audit_anchor", event="audit.anchor.failed", level="warning", error=type(e).__name__)
 
 
 def send_heartbeat(pool, state):
@@ -2568,7 +2625,7 @@ def send_heartbeat(pool, state):
             "llm_up": "true" if up else "false", "pending": str(len(state["pending"])), "version": __version__,
         }])
     except Exception as e:
-        log(f"eletjel irasa sikertelen: {type(e).__name__}: {e}", key="heartbeat")
+        log(f"writing the heartbeat failed: {type(e).__name__}: {e}", key="heartbeat", event="heartbeat.failed", level="error", error=type(e).__name__)
 
 
 def handle_commands(state):
@@ -2583,7 +2640,7 @@ def handle_commands(state):
             hours = max(1, min(168, int(cmd.get("hours") or CFG["DIGEST_HOURS"])))
             state["pending"].append({"kind": "digest", "created": time.time(), "attempts": 0, "manual": True,
                                      "window_from": iso(now - dt.timedelta(hours=hours)), "window_to": iso(now)})
-            log(f"kezi osszefoglalo utemezve ({hours} ora)")
+            log(f"manual digest scheduled ({hours} h)", event="digest.scheduled", hours=hours, manual=True)
         elif cmd.get("cmd") == "notify-test":
             ok = notify_test()
             STATUS["last_command"] = {"cmd": "notify-test", "ok": ok, "at": iso(now)}
@@ -2607,7 +2664,8 @@ def service_loop(get_known, store=None):
         import supervisor
         supervisor.GET_KNOWN = get_known
         lifecycle.start(supervisor.run_loop, "supervisor", args=(store,))
-    log(f"aiops indul: modell {CFG['MODEL']}, vegpontok {CFG['OLLAMA_URLS']}, osszefoglalo {CFG['DIGEST_UTC']} UTC")
+    log(f"aiops starting: model {CFG['MODEL']}, endpoints {CFG['OLLAMA_URLS']}, digest {CFG['DIGEST_UTC']} UTC", event="service.start",
+        model=CFG["MODEL"], version=__version__)
     last_poll = 0.0
     last_hb = None
     while not lifecycle.stopping():
@@ -2641,15 +2699,15 @@ def service_loop(get_known, store=None):
             STATUS["endpoints"] = pool.status()
             save_state(state)
         except Exception as e:  # a szolgaltatas ne haljon meg varatlan hibatol
-            log(f"varatlan hiba: {type(e).__name__}: {e}", key="loop_error")
+            log(f"unexpected error: {type(e).__name__}: {e}", key="loop_error", event="service.loop.error", level="error", error=type(e).__name__)
         WAKE.wait(CFG["LOOP_S"])
         WAKE.clear()
     flush_audit(None)       # a leallasig keletkezett audit-esemenyek (horgony nelkul)
     try:
         save_state(state)
     except Exception as e:  # noqa: BLE001
-        log(f"allapot mentese leallaskor sikertelen: {type(e).__name__}: {e}", key="loop_error")
-    log("aiops leall")
+        log(f"saving the state at shutdown failed: {type(e).__name__}: {e}", key="loop_error", event="state.save.failed", level="error", error=type(e).__name__)
+    log("aiops stopping", event="service.stop")
 
 
 def run_once(what, known, hours=24, dry_run=False):
@@ -2665,7 +2723,7 @@ def run_once(what, known, hours=24, dry_run=False):
     pool = EndpointPool(CFG["OLLAMA_URLS"], CFG["MODEL"])
     job = {"kind": "digest", "window_from": iso(t_from), "window_to": iso(now)}
     res = run_job(job, known, pool, dry_run=dry_run)
-    log(f"eredmeny: {res}")
+    log(f"result: {res}", event="cli.result", result=str(res))
     return 0 if res == "done" else 2
 
 

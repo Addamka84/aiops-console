@@ -167,7 +167,8 @@ class Advisor:
             rows = self.store.nov_training_rows(MAX_TRAIN)
             m = train(rows, known, doc.get("must_keep", []))
             self.m, self._rev, self.error = m, rev, ""
-            aiops.log("zaj-tanacsado: " + (f"kesz (zaj {m['n_noise']}, fontos {m['n_important']}, tau {m['tau']:.1f}, {m['cv_secs']} mp)" if m.get("ready") else m["reason"]))
+            aiops.log("noise advisor: " + (f"ready (noise {m['n_noise']}, important {m['n_important']}, tau {m['tau']:.1f}, {m['cv_secs']} s)" if m.get("ready") else m["reason"]),
+                  event="noise_advisor.trained" if m.get("ready") else "noise_advisor.not_ready")
         except Exception as e:  # noqa: BLE001 - a tanacsado hibaja nem allithatja meg a szolgaltatast
             self.error = f"{type(e).__name__}: {e}"[:200]
         finally:
