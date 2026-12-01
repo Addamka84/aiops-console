@@ -95,15 +95,6 @@ class PollTests(IsolatedTestCase):
         aiops.poll_incidents(st, dt.datetime(2026, 11, 25, 12, 5, tzinfo=dt.timezone.utc))
         self.assertEqual([j["key"] for j in st["pending"]], ["KumaMonitorDown|"])
 
-    def test_detector_hit_in_window_is_only_logged(self):
-        aiops.DETECTOR_HITS.put({"detector": {"id": "d1", "name": "x", "query": "q", "mode": "count", "cooldown_min": 60, "action": "triage",
-                                              "window_min": 15, "severity": "medium", "threshold": 1},
-                                 "group": {"host": "homesrv"}, "hits": 3})
-        st = {"pending": [], "recent_alert_keys": {}, "incident_times": []}
-        aiops.poll_detectors(st, dt.datetime(2026, 11, 25, 12, 5, tzinfo=dt.timezone.utc))
-        self.assertEqual(st["pending"], [])
-        self.assertEqual(st["recent_alert_keys"], {})
-
 
 class ApiTests(IsolatedTestCase):
     A = {"Authorization": "Bearer a-token"}

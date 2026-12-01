@@ -21,14 +21,14 @@ THREAD_GRACE_S = 5.0
 
 # module -> global names that tests (or the code under test) change. Only modules already imported are handled.
 WATCHED = {
-    "aiops": ("CFG", "DETECTORS", "DETECTOR_STATUS", "TOPOLOGY", "DIGEST_EXTRAS", "STATUS", "POOL", "_CHECK", "AUDIT_OUT", "_AUDIT_ANCHOR", "RULES"),
+    "aiops": ("CFG", "TOPOLOGY", "DIGEST_EXTRAS", "STATUS", "POOL", "_CHECK", "AUDIT_OUT", "_AUDIT_ANCHOR", "RULES"),
     "metrics": ("SCHEMA",),
     "maintenance": ("_ACTIVE",),
     "novelty": ("STATE",),
     "rulesync": ("STATE", "_worker"),
     "supervisor": ("STATE", "GET_KNOWN"),
 }
-QUEUES = {"aiops": ("COMMANDS", "DETECTOR_HITS")}
+QUEUES = {"aiops": ("COMMANDS",)}
 EVENTS = {"aiops": ("WAKE",), "supervisor": ("RUN_NOW",), "lifecycle": ("STOP",)}
 
 

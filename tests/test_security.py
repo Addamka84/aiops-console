@@ -12,7 +12,7 @@ os.environ["KNOWN_FILE"] = os.path.join(HERE, "fixtures", "known.json")
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
 import aiops  # noqa: E402
-import detectors  # noqa: E402
+import logsql  # noqa: E402
 import regex_guard  # noqa: E402
 import supervisor  # noqa: E402
 from redact import redact, redact_obj  # noqa: E402
@@ -134,12 +134,12 @@ class QuerySafetyTests(IsolatedTestCase):
     def test_check_query_rejects_pipes_hidden_behind_other_quote_styles(self):
         # a LogsQL a '...' es a `...` szoveget is idezojelnek ismeri: a "bare" ellenorzes ezeken at nem lathatna csovet
         for q in ("host:=h `\"` | stats count() | `\"`", "host:=h '\"' | delete x | '\"'", "host:=h 'a'", "host:=h `a`"):
-            self.assertIsNotNone(detectors.check_query(q), q)
+            self.assertIsNotNone(logsql.check_query(q), q)
 
     def test_check_query_still_accepts_normal_filters(self):
         for q in ('host:=homenas2 appname:=smartd "FAILED SMART self-check"', "_HOSTNAME:=homesrv3 SYSLOG_IDENTIFIER:=kernel PRIORITY:in(0,1,2,3)",
                   'host:=h "it\'s a (test) | with pipe"'):
-            self.assertIsNone(detectors.check_query(q), q)
+            self.assertIsNone(logsql.check_query(q), q)
 
 
 if __name__ == "__main__":

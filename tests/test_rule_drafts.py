@@ -1,5 +1,5 @@
-"""Felugyelet: a detektorok allapot-attekintese (health), a Supervisor overview jelzesei, a '+ rule' szabaly-vazlat a novelty-leletbol
-(a regi '+ detector' helyett, 2026-12-01), 'Approve and enable' a szabaly-javaslatnal, es a coverage_gap jeloltjei a hibaszintu novelty-leletekbol."""
+"""Szabaly-vazlatok: a '+ rule' vazlat a novelty-leletbol (a regi '+ detector' helyett, 2026-12-01), 'Approve and enable' a szabaly-javaslatnal,
+a coverage_gap jeloltjei a hibaszintu novelty-leletekbol, es a torolt detektor-motor maradeka (alpha.49): a 'detectors' kulcs csak olvashato."""
 import os
 import sys
 import unittest
@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import aiops  # noqa: E402
 import console  # noqa: E402
-import detectors  # noqa: E402
+import settings  # noqa: E402
 import rules  # noqa: E402
 import runtime  # noqa: E402
 import supervisor  # noqa: E402
@@ -27,25 +27,15 @@ def finding(host="h1", ident="agent", level="err", tmpl="Connection to <N> lost:
             "level": level, "tmpl": tmpl, "hits": hits, "baseline": 0}
 
 
-class HealthTests(IsolatedTestCase):
-    def test_flags(self):
-        dets = [dict(DRAFT), {"id": "on-quiet", "query": "a"}, {"id": "on-noisy", "query": "b"}, {"id": "off", "query": "c", "enabled": False, "note": "mine"},
-                {"id": "broken", "query": "d"}]
-        h = {x["id"]: x for x in detectors.health(dets, {"on-noisy": {"n": 25, "last": "2026-11-20T10:00:00Z"}},
-                                                  {"broken": {"error": "bad filter"}})}
-        self.assertEqual(h["gap-x"]["flags"], ["draft-disabled"])
-        self.assertEqual(h["on-quiet"]["flags"], ["quiet"])
-        self.assertEqual(h["on-noisy"]["flags"], ["noisy"])
-        self.assertEqual(h["on-noisy"]["fired_30d"], 25)
-        self.assertEqual(h["off"]["flags"], ["disabled"])
-        self.assertIn("error", h["broken"]["flags"])
+class RetiredEngineTests(IsolatedTestCase):
+    def test_settings_drop_the_retired_detector_keys_silently(self):
+        clean, errs = settings.validate({"DETECTOR_MODE": "on", "DETECTOR_INTERVAL_S": 60, "HEARTBEAT_S": 300})
+        self.assertEqual((clean, errs), ({"HEARTBEAT_S": 300}, []))
+        self.assertNotIn("DETECTOR_MODE", settings.effective({"DETECTOR_MODE": "on"}))
 
-    def test_overview_report_mentions_waiting_drafts_and_noisy_ones(self):
-        snap = {"window_hours": 24, "alerts": [], "detectors": [], "novelty": {}, "proposals": {},
-                "detector_health": [{"id": "gap-x", "flags": ["draft-disabled"], "fired_30d": 0}, {"id": "n", "flags": ["noisy"], "fired_30d": 31}]}
-        titles = [f["title"] for f in supervisor.rule_report(snap)["findings"]]
-        self.assertTrue(any("1 approved detector draft(s) still disabled" in t for t in titles), titles)
-        self.assertTrue(any("fired 31 times in 30 days" in t for t in titles), titles)
+    def test_overview_snapshot_has_no_detector_fields(self):
+        snap = supervisor.snapshot(Store())
+        self.assertFalse({k for k in snap if k.startswith("detector")})
 
 
 class FindingDraftTests(IsolatedTestCase):
@@ -108,12 +98,11 @@ class ApiTests(IsolatedTestCase):
         self.rt.bootstrap()
         self.store = self.rt.store
         self.c = TestClient(console.create_app(self.rt, tokens={"read": "r-token", "admin": "a-token"}))
-        self.orig_bt, self.orig_fired = supervisor.backtest_query, detectors.fired_30d
+        self.orig_bt = supervisor.backtest_query
         supervisor.backtest_query = lambda q, hours=168: {"hours": hours, "firings": 2, "total": 9}
-        detectors.fired_30d = lambda: {"gap-x": {"n": 0, "last": ""}}
 
     def tearDown(self):
-        supervisor.backtest_query, detectors.fired_30d = self.orig_bt, self.orig_fired
+        supervisor.backtest_query = self.orig_bt
 
     def test_rule_draft_from_finding_files_a_disabled_rule_proposal(self):
         self.store.nov_add_findings([finding()])
@@ -154,12 +143,20 @@ class ApiTests(IsolatedTestCase):
         new = [x for x in self.store.current("rules")["content"]["rules"] if x["id"].startswith("Watch")]
         self.assertEqual([x["enabled"] for x in new], [False])
 
-    def test_health_endpoint_counts_waiting_drafts(self):
-        cur = (self.store.current("detectors") or {"content": {"detectors": []}})["content"]
-        self.store.put("detectors", dict(cur, detectors=list(cur.get("detectors", [])) + [dict(DRAFT)]), "t", "draft")
-        h = self.c.get("/api/v1/detectors/health", headers=self.R).json()
-        self.assertGreaterEqual(h["counts"]["draft-disabled"], 1)
-        self.assertIn("gap-x", {d["id"] for d in h["detectors"]})
+    def test_detectors_key_is_read_only_but_old_revisions_stay_readable(self):
+        self.store.put("detectors", {"detectors": [dict(DRAFT)]}, "t", "a revision from before alpha.49")
+        r = self.c.get("/api/v1/config/detectors", headers=self.R)
+        self.assertEqual((r.status_code, r.json()["content"]["detectors"][0]["id"]), (200, "gap-x"))
+        r = self.c.put("/api/v1/config/detectors", json={"content": {"detectors": []}, "comment": "x"}, headers=self.A)
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertIn("removed in 2.0.0-alpha.49", r.text)
+        r = self.c.post("/api/v1/proposals", json={"key": "detectors", "content": {"detectors": []}, "comment": "x"}, headers=self.R)
+        self.assertEqual(r.status_code, 422, r.text)
+
+    def test_detector_endpoints_are_gone(self):
+        for m, path in (("get", "/api/v1/detectors/status"), ("get", "/api/v1/detectors/health"), ("post", "/api/v1/test/detector")):
+            self.assertIn(getattr(self.c, m)(path, headers=self.A).status_code, (404, 405), path)
+        self.assertNotIn("detectors_rev", self.c.get("/api/v1/status", headers=self.R).json()["config"])
 
 
 if __name__ == "__main__":

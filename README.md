@@ -51,12 +51,11 @@ All screenshots come from the [demo environment](demo/README.md): synthetic even
   appear in the alert and in the kept log lines, adds what they depend on (two levels) and what depends on them, and puts that as a short section into the
   input; the prompt allows a causal claim between devices only along a dependency path shown there. The UI shows what the model would get for any text,
   and compares the topology with the hosts and containers seen in the logs (new ones to add, silent ones to review) so it does not rot.
-- **Rules you edit in the UI (detectors)**: a log filter (LogsQL, no pipes) + a window + either "at least N matching lines" (optionally one firing per `host`/`appname`/...)
-  or "no matching line at all" (a silent source), a cooldown, and an action: *model triage* (a normal incident: the real lines behind the firing go into the
-  input, noise rules/snoozes/topology apply, and a rule whose lines are all noise is skipped), *notify directly* (HA webhook, no model) or *record only*.
-  The service evaluates them itself on its own thread. **Backtest before you save**: the UI replays the rule over the past 1-14 days and shows when and how
-  often it would have fired, which messages it matches and what the cooldown does, so a noisy rule never reaches production.
-- **Related alerts become ONE incident**: alerts and detector firings that are connected in the topology (same device, one depends on the other, or a shared
+- **Alert rules you edit in the UI**: a versioned `rules` document rendered into a vmalert rule file (kind `count`: a log filter + window + threshold,
+  optionally per `host`/`appname`/...; or a raw LogsQL expression), with a **backtest** over the past days before you save. An alert from a rule gets the
+  real lines behind it as evidence (the rule's filter narrowed to the alert's labels; noise rules/snoozes apply, an all-noise alert is skipped), and a
+  `count` rule's severity is the ceiling for the model's verdict. (The console's own "detector" engine was removed in 2.0.0-alpha.49; its rules run as vmalert rules.)
+- **Related alerts become ONE incident**: alerts that are connected in the topology (same device, one depends on the other, or a shared
   non-hub dependency) and arrive within minutes are grouped after a short settle window (`CORRELATE_SETTLE_S`, default 90 s) and analysed together. The code computes
   a **root-cause hypothesis** (the topmost affected device that explains the most others, with a confidence value, plus a suspected shared dependency when the
   origins are independent) and hands it to the model as a hypothesis, not a fact. A host's own dependencies (e.g. its NFS) do not spread to the containers running on it
@@ -83,7 +82,7 @@ All screenshots come from the [demo environment](demo/README.md): synthetic even
   dotted name (`job.done`, `alert.suppressed`, `llm.endpoint.down`, …) to filter and alert on. `LOG_FORMAT=text` gives the plain
   `<time> <message>` lines instead.
 
-- **Auto AI Supervisor (v2.0-alpha, off by default)**: a periodic, **read-only** review of the service state (alerts, incidents, detectors, novelty findings,
+- **Auto AI Supervisor (v2.0-alpha, off by default)**: a periodic, **read-only** review of the service state (alerts, incidents, novelty findings,
   proposals) by a *separate* model (OpenAI-compatible endpoint: `SUPERVISOR_URL`, `SUPERVISOR_MODEL`, key in the environment variable `SUPERVISOR_KEY` only),
   so a larger model can supervise while a small one triages. `SUPERVISOR_MODE=report` writes a report per run (Supervisor tab); it never changes
   configuration and never creates proposals in this version. Guards: secrets are redacted from the model input and output, the model output is
@@ -93,7 +92,8 @@ All screenshots come from the [demo environment](demo/README.md): synthetic even
   is too short/broad, has nested quantifiers, matches generic error text, matches no referenced pattern, or matches ANY open finding that looks like an error/failure/SMART/OOM -
   rejected suggestions are listed with the reason; accepted ones are only shown, never applied), `incident_review` (reviews recent AI incidents for unsupported causes, ungrounded hosts,
   overconfident root causes). Each task has its own prompt and input cap; references the model returns must exist in the input; a run is `ok`, `partial` (a task failed), `budget` or `error`.
-  Planned: coverage-gap / detector tasks, then proposals (admin approval stays) - see `docs/aiops-supervisor-terv.md` in the lab repo.
+  `coverage_gap` finds error-level log groups no rule covers and drafts a disabled `count` rule with a backtest; with `SUPERVISOR_MODE=propose` validated
+  suggestions are filed as proposals (an admin approves each one).
 
 ## Run
 See [`docker-compose.example.yml`](docker-compose.example.yml). Required: `VL_URL`, `OLLAMA_URLS`, `CONSOLE_ADMIN_TOKEN`.
@@ -105,7 +105,6 @@ Open `http://<host>:8095/` for the **web UI** and sign in with one of the tokens
 |---|---|
 | Status | LLM endpoints (up/down, backoff), queue, next digest; **new patterns & rate spikes**; **what the last check reviewed**, log-volume chart, recent checks; last digest / incident with issues; admin: run a digest now, send a test notification |
 | Noise & known issues | Edit lab context, noise regexes and known issues; **snooze** a line from the dry-run list (immediately for admin, as a proposal for a read token). **Run test** replays your unsaved edits against the live logs: per-rule matches, what is still reaching the model, and a one-click "+ noise" that drafts a rule from a line. Preview the diff, then **Save** (admin) or **Propose** |
-| Detectors | The rules above: list with on/off, condition, action and live state (last check, last firing, errors); editor with templates (error burst, silent source, a message appeared) and the **backtest**; Preview diff / Save / Propose |
 | Topology | Devices table with an editor (kind, IP, role, log names, runs on, criticality, dependencies), **"what the model would get"** for any pasted alert or line, **coverage against the logs** with one-click "+ add", then Preview diff / Save / Propose |
 | Settings | All editable settings with their defaults; only differences are stored |
 | Proposals | Review proposals (with diff); admin approves/rejects; stale ones need "Approve anyway" |
@@ -150,9 +149,7 @@ it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot
 | `GET /replays`, `GET /replays/{id}` (read) | replay runs; one run with the original and the replayed output side by side |
 | `POST /explain` (read) | `{"host", "ident", "message", "source": "syslog\|journald\|docker", "level"?, "hours": 24, "content": {...}?}`: why a log line is or is not in the model input, step by step (level filter, noise rule, snooze, known issue, volume cap in the live window); `hours: 0` checks the rules only |
 | `POST /test/topology` (read) | `{"text": "...", "content": {...}?}`: the devices found in the text and the topology section the model would get (uses unsaved `content` if given) |
-| `GET/PUT /config/detectors` (read/admin), `POST /proposals` with `"key":"detectors"` and `content` | the detectors document `{"detectors": [{id, name, query, mode: count\|absent, threshold, window_min, group_by, cooldown_min, action: triage\|direct\|none, severity, enabled, note}]}` (validated, versioned, hot reload) |
-| `POST /test/detector` (read) | `{"detector": {...}, "hours": 168}`: backtest of a (possibly unsaved) detector over consecutive windows: `firings`, `events` (time, group, lines, fires/cooldown), `samples`, `no_match` |
-| `GET /detectors/status` (read) | per saved detector the last evaluation / hits / last firing / error, plus the recent firings from the log store |
+| `GET /config/detectors` (read) | read-only since 2.0.0-alpha.49 (the engine was removed): old revisions stay readable; a save or proposal is refused |
 | `GET /topology/coverage?hours=168` (read) | hosts/containers seen in the logs but not in the topology (`unknown`) and topology hosts/containers not seen in the logs (`silent`); 2 min cache |
 | `GET /snoozes` (read) | temporary mutes with `active` and `remaining_s` |
 | `POST /snoozes` (admin) | `{"regex": "...", "hours": 24, "note": "..."}`: mute now (1 h to 90 days). A read token proposes it instead: `{"key":"known","comment":"...","patch":{"add_snoozes":[{"regex":"...","hours":24}]}}` |

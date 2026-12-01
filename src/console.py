@@ -22,7 +22,6 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Res
 from pydantic import BaseModel, Field
 
 import aiops
-import detectors
 import evidence
 import ingest
 import lifecycle
@@ -138,11 +137,6 @@ class IngestTestIn(BaseModel):
 
 class RulesPreviewIn(BaseModel):
     content: dict | None = None  # a meg nem mentett szerkesztes (ha nincs: a mentett dokumentum)
-
-
-class DetectorTestIn(BaseModel):
-    detector: dict
-    hours: int = 168
 
 
 class SnoozeIn(BaseModel):
@@ -325,8 +319,7 @@ def create_app(rt, tokens=None):
         s["maintenance_active"] = [{"id": w.get("id"), "targets": w.get("targets", []), "end": w.get("end"), "note": w.get("note", "")}
                                    for w in maintenance.active()]
         s["config"] = {"known_rev": store.revision_id("known"), "settings_rev": store.revision_id("settings"),
-                       "topology_rev": store.revision_id("topology"), "detectors_rev": store.revision_id("detectors"),
-                       "rules_rev": store.revision_id("rules")}
+                       "topology_rev": store.revision_id("topology"), "rules_rev": store.revision_id("rules")}
         s["settings"] = settings.effective((store.current("settings") or {"content": {}})["content"])
         s["notify_configured"] = bool(aiops.CFG["HA_WEBHOOK_URL"])
         s["rules_sync"] = rulesync.status()
@@ -534,47 +527,6 @@ def create_app(rt, tokens=None):
         rulesync.kick(store, force=True)
         return {"requested": True}
 
-    # ------------------------------------------------------------ detektorok: visszateszt es allapot
-    @app.post("/api/v1/test/detector")
-    def test_detector(body: DetectorTestIn, _: Actor = Depends(read)):
-        """Egy detektor (akar meg nem mentett) hatasa a mult `hours` orajara: mikor es hanyszor tuzelt volna, mintasorok."""
-        errs = detectors.validate({"detectors": [body.detector]})
-        if errs:
-            raise HTTPException(422, {"errors": errs})
-        if not 1 <= body.hours <= 336:
-            raise HTTPException(422, {"errors": ["hours must be between 1 and 336"]})
-        try:
-            return detectors.backtest(body.detector, body.hours)
-        except ValueError as e:
-            raise HTTPException(422, {"errors": [str(e)]})
-        except OSError as e:
-            raise HTTPException(502, vl_down(e))
-
-    @app.get("/api/v1/detectors/status")
-    def detectors_status(_: Actor = Depends(read)):
-        """A mentett detektorok eloallapota (utolso kiertekeles, talalatok, hiba) + a legutobbi tuzelesek a tarbol."""
-        out = {"mode": aiops.CFG["DETECTOR_MODE"], "interval_s": aiops.CFG["DETECTOR_INTERVAL_S"],
-               "detectors": [dict(aiops.DETECTOR_STATUS.get(d["id"], {}), id=d["id"], enabled=d["enabled"]) for d in aiops.DETECTORS], "recent": []}
-        try:
-            out["recent"] = aiops.vl_query("_time:30d pipeline:ai kind:detector | sort by (_time desc) | limit 25"
-                                           " | fields _time, detector, name, action, severity, group, hits", timeout=20)
-        except (OSError, ValueError):
-            out["recent_error"] = "VictoriaLogs unavailable"
-        return out
-
-    @app.get("/api/v1/detectors/health")
-    def detectors_health(_: Actor = Depends(read)):
-        """Detektor-attekintes: tuzeles 30 napban, utolso tuzeles, zaszlok (letiltott vazlat, tul zajos, csendes, hibas)."""
-        dets = ((store.current("detectors") or {"content": {}})["content"] or {}).get("detectors", [])
-        out = {"noisy_30d": detectors.NOISY_30D}
-        try:
-            fired = detectors.fired_30d()
-        except Exception:  # noqa: BLE001 - a tar elerhetetlensege nem akadalyozhatja az attekintest
-            fired, out["fired_error"] = {}, "VictoriaLogs unavailable"
-        out["detectors"] = detectors.health(dets, fired, aiops.DETECTOR_STATUS)
-        out["counts"] = {f: sum(1 for h in out["detectors"] if f in h["flags"]) for f in ("draft-disabled", "disabled", "noisy", "quiet", "error")}
-        return out
-
     @app.post("/api/v1/novelty/{fid}/rule-draft")
     def novelty_rule_draft(fid: int, who: Actor = Depends(read)):
         """'+ rule': determinisztikus, KIKAPCSOLT count szabaly-vazlat a leletbol (host + azonosito + a sablon allando szovege), 7 napos
@@ -687,12 +639,12 @@ def create_app(rt, tokens=None):
 
     @app.post("/api/v1/proposals/{pid}/approve")
     def approve(pid: int, force: bool = False, enable: bool = False, who: Actor = Depends(admin)):
-        """enable=true szabaly- (vagy detektor-) javaslatnal: a jovahagyas altal UJONNAN felvett, letiltott elemeket egy kovetkezo revizioban be is
+        """enable=true szabaly-javaslatnal: a jovahagyas altal UJONNAN felvett, letiltott elemeket egy kovetkezo revizioban be is
         kapcsolja (a vazlatok letiltva erkeznek; bekapcsolas nelkul zsakutca). Mas kulcsnal nincs hatasa."""
         before, key = None, None
         try:
             prop = store.proposal(pid)
-            if enable and prop["key"] in ("rules", "detectors"):
+            if enable and prop["key"] == "rules":
                 key = prop["key"]
                 before = {d.get("id") for d in ((store.current(key) or {"content": {}})["content"] or {}).get(key, [])}
             rid = store.decide(pid, True, who.name, force=force, validate=runtime.validate_doc)

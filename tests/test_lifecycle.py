@@ -10,7 +10,6 @@ from _base import IsolatedTestCase
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 import aiops  # noqa: E402
-import detectors  # noqa: E402
 import lifecycle  # noqa: E402
 import novelty  # noqa: E402
 import rulesync  # noqa: E402
@@ -46,27 +45,25 @@ class Lifecycle(IsolatedTestCase):
             self.assertTrue(step.called)
             self.stop_and_check("novelty")
 
-    def test_detector_and_supervisor_loops_stop(self):
-        aiops.CFG["DETECTOR_MODE"] = "off"
-        aiops.CFG["DETECTOR_INTERVAL_S"] = 300
+    def test_supervisor_loop_stops(self):
         aiops.CFG["SUPERVISOR_MODE"] = "off"
-        lifecycle.start(detectors.run_loop, "detectors")
         lifecycle.start(supervisor.run_loop, "supervisor", args=(None,))
         time.sleep(0.1)
-        self.stop_and_check("detectors", "supervisor")
+        self.stop_and_check("supervisor")
 
     def test_service_loop_stops_with_its_endpoint_check_and_saves_state(self):
         with tempfile.TemporaryDirectory() as d:
             aiops.CFG.update(STATE_FILE=os.path.join(d, "state.json"), LOOP_S=60, HEARTBEAT_S=0, INCIDENT_POLL_S=3600)
-            quiet = {n: mock.DEFAULT for n in ("handle_commands", "schedule_digest", "poll_incidents", "poll_detectors",
+            quiet = {n: mock.DEFAULT for n in ("handle_commands", "schedule_digest", "poll_incidents",
                                               "flush_alerts", "expire_jobs", "EndpointPool")}
             with mock.patch.multiple(aiops, **quiet) as m:
                 lifecycle.start(aiops.service_loop, "aiops-worker", args=(lambda: None, None))
                 for _ in range(100):
-                    if m["poll_detectors"].called:
+                    if m["flush_alerts"].called:
                         break
                     time.sleep(0.02)
-                self.assertTrue(m["poll_detectors"].called)
+                self.assertTrue(m["flush_alerts"].called)
+                self.assertFalse(hasattr(aiops, "poll_detectors"))      # alpha.49: a detektor-motor torolve
                 self.stop_and_check("aiops-worker", "endpoint-check")
             self.assertTrue(os.path.exists(aiops.CFG["STATE_FILE"]))
 

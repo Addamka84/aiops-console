@@ -34,7 +34,6 @@ class Base(IsolatedTestCase):
         aiops.CFG["SUPERVISOR_MODE"] = "report"
         aiops.CFG["SUPERVISOR_API"] = "mock"
         aiops.CFG["SUPERVISOR_KEY"] = ""
-        aiops.DETECTOR_STATUS.clear()
 
     def tearDown(self):
         aiops.vl_query = self._vl

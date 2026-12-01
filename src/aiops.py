@@ -81,9 +81,6 @@ CFG = {
     "NOVELTY_LEARN_HOURS": _env_int("NOVELTY_LEARN_HOURS", 24),                 # ora: tanulasi idoszak, ha nincs elozetes alapvonal (nincs lelet)
     "NOVELTY_SPIKE_FACTOR": _env_int("NOVELTY_SPIKE_FACTOR", 20),               # a minta gyakorisaga a sajat atlaganak ennyiszerese
     "NOVELTY_SPIKE_MIN": _env_int("NOVELTY_SPIKE_MIN", 500),                    # ... es legalabb ennyi sor egy ablakban
-    # A kezelofeluletrol szerkesztheto detektorok (detectors.py)
-    "DETECTOR_MODE": os.environ.get("DETECTOR_MODE", "on"),                      # on | off
-    "DETECTOR_INTERVAL_S": _env_int("DETECTOR_INTERVAL_S", 60),                  # mp: ennyi idonkent ertekeli ki az osszes detektort
     # Riasztas-korrelacio a topologian at (correlation.py): a rokon riasztasok egy incidensbe vonasa
     "CORRELATE_MODE": os.environ.get("CORRELATE_MODE", "on"),                    # on | off
     "NOISE_ADVISOR": os.environ.get("NOISE_ADVISOR", "on"),                      # on | off: "valoszinuleg zaj" tanacs a novelty-leleteken (noisemodel.py; csak jelzes, nem szur)
@@ -122,7 +119,7 @@ CFG = {
     "RULES_SYNC": os.environ.get("RULES_SYNC", "off"),                           # on | off
     "RULES_SYNC_TIMEOUT_S": _env_int("RULES_SYNC_TIMEOUT_S", 40),                # mp: a reload utani ellenorzes idokerete
 }
-__version__ = "2.0.0-alpha.48"
+__version__ = "2.0.0-alpha.49"
 # A kornyezeti valtozokbol szarmazo alapertekek (a konzolbol szerkesztett felulirasok ezekre rakodnak ra).
 ENV_CFG = {k: (list(v) if isinstance(v, list) else v) for k, v in CFG.items()}
 
@@ -130,9 +127,6 @@ ENV_CFG = {k: (list(v) if isinstance(v, list) else v) for k, v in CFG.items()}
 COMMANDS = queue.Queue()
 WAKE = threading.Event()  # a parancs azonnal felebreszti a ciklust
 lifecycle.on_stop(WAKE)
-DETECTORS = []          # a kezelofeluletrol szerkesztett detektorok (detectors.full() alakban; a runtime allitja)
-DETECTOR_STATUS = {}    # detektor-id -> {last_eval, last_hits, last_fired, error}
-DETECTOR_HITS = queue.Queue(maxsize=500)  # a detektor-szal talalatai a fo ciklusnak
 RULES = {}             # alertname -> szabaly (rules.full alakban) a 'rules' konfigbol; a runtime allitja. A riasztas bizonyiteka es sulyossagi
                        # plafonja ebbol jon (a detektor-motor kivezetese, szabalykezelesi terv 6. lepes)
 TOPOLOGY = None         # topology.Topology (a konzol runtime-ja allitja; None = nincs topologia)
@@ -1398,13 +1392,13 @@ def item_evidence(job, known, t_from, t_to):
     ismert ugy ezekre is hat. -> {"kept": [sorok], "suppressed": N, "total": N} vagy None (nem tamogatott riasztas, vagy a lekerdezes
     nem sikerult: ilyenkor a regi viselkedes marad, az incidens nem akad el)."""
     det = job.get("detector")
-    if det:  # a kezelofeluleten szerkesztett detektor tuzelt: a csoportra szukitett, a szuronek megfelelo sorok
-        if det.get("mode") == "absent":
+    if det:  # regi detektoros munka (az alpha.49-ben torolt motor; visszajatszas): a csoportra szukitett, a szuronek megfelelo sorok
+        if det.get("mode") == "absent" or not det.get("query"):
             return None
-        import detectors
+        import logsql
         kept, suppressed, total = [], 0, 0
         try:
-            rows = detectors.evidence_rows(det, det.get("group", {}), t_from, t_to, limit=EVIDENCE_ROWS)
+            rows = logsql.evidence_rows(det["query"], det.get("group") or {}, t_from, t_to, EVIDENCE_ROWS)
             for x in rows:
                 total += x["hits"]
                 if known.classify_idx(f"{x['host']} | {x['ident']} | {x['msg']}")[0] == "keep":
@@ -1768,7 +1762,7 @@ def vocabulary(known):
 
 
 def detector_cap(job):
-    """Detektor-riasztas VAGY 'count' szabaly-riasztas altal kivaltott incidensnel a BEALLITOTT sulyossag a plafon (a modell nem emelheti fole:
+    """'count' szabaly-riasztas (vagy a visszajatszott regi detektor-riasztas) altal kivaltott incidensnel a BEALLITOTT sulyossag a plafon (a modell nem emelheti fole:
     a feltetel szuk, ember altal irt, a modell 'kovetkezmeny'-allitasait nem tamasztja ala tobb bizonyitek; dontes 2026-12-01: csak a count
     szabalyokra, a raw/silence szabalyoknal, pl. JournaldCritical, nincs plafon). Csomagnal (tobb riasztas) csak akkor, ha MINDEN elemnek van
     ilyen forrasa; akkor a legmagasabb beallitott sulyossag. -> sulyossag vagy None."""
@@ -2339,6 +2333,7 @@ def load_state():
     s.setdefault("last_digest_date", "")
     s.setdefault("last_alert_ts", "")
     s.setdefault("recent_alert_keys", {})
+    s["recent_alert_keys"] = {k: v for k, v in s["recent_alert_keys"].items() if not k.startswith("det:")}  # a torolt detektor-motor maradeka
     s.setdefault("incident_times", [])
     s.setdefault("alert_items", [])
     s.setdefault("alert_history", {})
@@ -2453,20 +2448,18 @@ def poll_incidents(state, now, known=None):
                 log(f"VictoriaLogs write failed: {e}", key="vl_insert", event="vl.insert.failed", level="error", error=type(e).__name__)
             continue
         state["recent_alert_keys"][key] = time.time()
-        queue_alert(state, now, key, r.get("_msg", "") + note, labels, None)
+        queue_alert(state, now, key, r.get("_msg", "") + note, labels)
         log(f"alert queued: {key}", event="alert.queued", alert_key=key)
 
 
-def queue_alert(state, now, key, text, labels, detector):
-    """Egy tuzelo riasztas / detektor-talalat: korrelacio mellett elemkent var a leulepedesi ablakra, egyebkent azonnal incidens-munka."""
+def queue_alert(state, now, key, text, labels):
+    """Egy tuzelo riasztas: korrelacio mellett elemkent var a leulepedesi ablakra, egyebkent azonnal incidens-munka."""
     import correlation
     cis = []
     if TOPOLOGY:
         vals = [str(v) for lab in labels for k, v in lab.items() if k != "alertname"]
-        if detector:
-            vals += [str(v) for v in (detector.get("group") or {}).values()]
         cis = correlation.resolve_cis(TOPOLOGY, [text] + vals)
-    item = {"key": key, "text": text, "ts": time.time(), "cis": cis, "alert_labels": labels, "detector": detector}
+    item = {"key": key, "text": text, "ts": time.time(), "cis": cis, "alert_labels": labels, "detector": None}
     if CFG["CORRELATE_MODE"] != "on" or not TOPOLOGY:
         _make_incident_job(state, now, [item])
         return
@@ -2524,52 +2517,6 @@ def in_maintenance(text, labels):
     except Exception as e:  # noqa: BLE001 - a karbantartas-ellenorzes hibaja nem nyelhet el riasztast
         log(f"maintenance check failed: {type(e).__name__}: {e}", key="maint_err", event="maintenance.check.failed", level="error", error=type(e).__name__)
         return None
-
-
-def poll_detectors(state, now):
-    """A detektor-szal talalatainak feldolgozasa: szuneteltetes (cooldown) csoportonkent, incidens-korlat, akcio (triage / direct / none).
-    A talalatok sora (DETECTOR_HITS) szalbiztos; az allapotot (state) csak a fo ciklus modositja."""
-    import detectors  # kesve: a detectors az aiops-ot importalja
-    for k in [k for k, t in state["recent_alert_keys"].items() if k.startswith("det:") and time.time() - t > 8 * 86400]:
-        del state["recent_alert_keys"][k]
-    handled = 0
-    while handled < 200:
-        try:
-            hit = DETECTOR_HITS.get_nowait()
-        except queue.Empty:
-            break
-        handled += 1
-        d, group = hit["detector"], hit["group"]
-        key = f"det:{d['id']}|{json.dumps(group, sort_keys=True, ensure_ascii=False)}"
-        if time.time() - state["recent_alert_keys"].get(key, 0) < d["cooldown_min"] * 60:
-            continue
-        text = detectors.describe(d, group, hit["hits"])
-        action = d["action"]
-        mw = in_maintenance(text, [{"v": v} for v in (group or {}).values()])
-        if mw is not None:                                    # karbantartasi ablak: a talalat csak naplozva (triage es direct sem)
-            STATUS["maintenance_suppressed"] = STATUS.get("maintenance_suppressed", 0) + 1
-            log(f"detector hit in a maintenance window ({mw['id']}): logged only: {d['id']} {group}", key=("maint_det", key),
-                event="detector.suppressed", reason="maintenance", detector=d["id"], window=mw["id"])
-            continue
-        if action == "triage":
-            state["incident_times"] = [t for t in state["incident_times"] if time.time() - t < 3600]
-            if len(state["incident_times"]) >= CFG["MAX_INCIDENTS_PER_HOUR"]:
-                log("incident cap reached (per hour): the detector hit is skipped", key="incident_cap", event="detector.suppressed", level="warning",
-                    reason="incident_cap")
-                continue
-            queue_alert(state, now, key, text, [], {"id": d["id"], "name": d["name"], "query": d["query"], "mode": d["mode"], "group": group,
-                                                    "window_min": d["window_min"]})
-        elif action == "direct":
-            send_notification({"kind": "detector", "severity": d["severity"], "title": f"AIOps detector: {d['name']}",
-                               "message": text[:700], "issue_count": 1, "all_clear": False, "model": ""})
-        state["recent_alert_keys"][key] = time.time()
-        DETECTOR_STATUS.setdefault(d["id"], {})["last_fired"] = iso(now)
-        log(f"detector fired: {d['id']} ({action}) {group}", event="detector.fired", detector=d["id"], action=action)
-        try:
-            vl_insert([{"_time": iso(utcnow()), "pipeline": "ai", "kind": "detector", "detector": d["id"], "name": d["name"], "action": action,
-                        "severity": d["severity"], "group": json.dumps(group, ensure_ascii=False), "hits": str(hit["hits"]), "_msg": text}])
-        except OSError as e:
-            log(f"VictoriaLogs write failed: {e}", key="vl_insert", event="vl.insert.failed", level="error", error=type(e).__name__)
 
 
 def expire_jobs(state):
@@ -2717,8 +2664,6 @@ def service_loop(get_known, store=None):
         DIGEST_EXTRAS = lambda t_from, t_to: novelty.digest_lines(store, t_from, t_to)  # noqa: E731
         # Sajat szal: az elozmeny-feltoltes lassu VictoriaLogs-lekerdezesei ne tartsak fel az incidenseket, a digestet, az eletjelet.
         lifecycle.start(novelty.run_loop, "novelty", args=(store, get_known))
-        import detectors
-        lifecycle.start(detectors.run_loop, "detectors")
         import supervisor
         supervisor.GET_KNOWN = get_known
         lifecycle.start(supervisor.run_loop, "supervisor", args=(store,))
@@ -2742,7 +2687,6 @@ def service_loop(get_known, store=None):
             if time.monotonic() - last_poll >= CFG["INCIDENT_POLL_S"]:
                 last_poll = time.monotonic()
                 poll_incidents(state, now, known)
-            poll_detectors(state, now)
             flush_alerts(state, now)
             expire_jobs(state)
             flush_audit(store)

@@ -14,7 +14,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import aiops  # noqa: E402
 import console  # noqa: E402
-import detectors  # noqa: E402
+import logsql  # noqa: E402
 import regex_guard  # noqa: E402
 import rules  # noqa: E402
 import runtime  # noqa: E402
@@ -72,9 +72,9 @@ class H1RegexGuardTests(IsolatedTestCase):
 class M1M2M3QueryAndRuleTests(IsolatedTestCase):
     def test_parentheses_cannot_close_the_wrapper(self):
         for q in ("x) OR (y", "*) OR (*", "a) (b"):
-            self.assertIsNotNone(detectors.check_query(q), q)
-        self.assertIsNone(detectors.check_query("(a) OR (b)"))
-        self.assertIsNone(detectors.check_query('_msg:~"(x) OR (y"'))              # idezojelen belul szoveg
+            self.assertIsNotNone(logsql.check_query(q), q)
+        self.assertIsNone(logsql.check_query("(a) OR (b)"))
+        self.assertIsNone(logsql.check_query('_msg:~"(x) OR (y"'))              # idezojelen belul szoveg
         self.assertTrue(rules.validate({"rules": [{"id": "X", "kind": "count", "query": "x) OR (y"}]}))
         self.assertIsNotNone(rules.check_expr("x) OR (y | stats count()"))
 

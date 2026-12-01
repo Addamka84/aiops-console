@@ -1,6 +1,6 @@
 """Hatterszalak kozos leallitasa (P0 3/3).
 
-Minden hosszan futo hurok (aiops-worker, endpoint-check, novelty, detectors, supervisor) es az alkalmi munkaszalak
+Minden hosszan futo hurok (aiops-worker, endpoint-check, novelty, supervisor) es az alkalmi munkaszalak
 (rules-sync, noise-advisor, replay) ezen at indul. A hurkok `sleep()`-pel varnak, ami a STOP jelzesre azonnal visszater,
 igy a `stop_all()` determinisztikusan, `join(timeout)`-tal allitja le oket.
 

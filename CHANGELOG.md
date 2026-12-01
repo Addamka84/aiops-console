@@ -4,6 +4,13 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.49] - 2026-12-01
+
+### The detector engine is removed (phase-out, step 7)
+- **Why:** since alpha.48 every former detector runs as a vmalert rule, and alert rules carry the evidence and the severity ceiling; the console's own engine ran with no detectors, but still had a thread, two settings, three endpoints and a UI page.
+- **What changed:** removed the engine (`detectors.py`, its thread, `DETECTOR_MODE` and `DETECTOR_INTERVAL_S`), the endpoints `GET /api/v1/detectors/status`, `GET /api/v1/detectors/health` and `POST /api/v1/test/detector`, the **Detectors** page, the detector fields of the Supervisor overview, and `detectors_rev` in `/status`. The `detectors` config key is read-only: old revisions stay readable (History), a save or proposal is refused with a pointer to alert rules. Stored settings that still contain the two removed keys load and save as before (the keys are dropped silently). Replaying an incident from before alpha.49 that came from a detector still gets its evidence lines and severity ceiling. Use **Alert rules** (kind `count`) and its backtest instead.
+- **Trade-off:** a "silence" (no line at all) check no longer exists in the console; write it as a vmalert rule. Notifications of kind `detector` are gone from `aiops_notifications_total`.
+
 ## [2.0.0-alpha.48] - 2026-12-01
 
 ### Alert rules take over from detectors (phase-out, step 6)

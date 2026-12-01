@@ -16,7 +16,6 @@ import threading
 import time
 
 import aiops
-import detectors
 import lifecycle
 import logsql
 import metrics
@@ -39,9 +38,9 @@ Report only what the input supports; do not invent hosts, alerts, ids or numbers
 Answer with ONE JSON object: {"summary": string (max 400 chars), "findings": [{"task": string, "severity": "critical|high|medium|low|info", "title": string (max 120 chars), "detail": string (max 600 chars), "refs": [string], "regex": string, "query": string}]}. Set "regex" and "query" to "" unless the task says otherwise. At most 12 findings, most important first. English.
 """
 PROMPTS = {
-    "overview": _BASE + 'Task "overview": the input is a snapshot of alerts, incidents, detectors, novelty counts and proposals for the last hours; read the "notes" field first, it explains how to interpret the numbers. '
-                        'Do not call something a problem or "unresolved" unless the data says so. Do NOT list non-events as findings (e.g. "no alerts", "detectors idle", "approved changes were applied", a count of known items): that belongs in the summary. '
-                        'Write a finding only for something that needs a human decision or attention now (a failing detector, an alert storm, a flapping alert, many pending proposals, a recent high-severity incident). Zero findings is the normal answer for a quiet system. Set "task" to "overview", "refs" to [] and "regex" to "".',
+    "overview": _BASE + 'Task "overview": the input is a snapshot of alerts, incidents, novelty counts and proposals for the last hours; read the "notes" field first, it explains how to interpret the numbers. '
+                        'Do not call something a problem or "unresolved" unless the data says so. Do NOT list non-events as findings (e.g. "no alerts", "approved changes were applied", a count of known items): that belongs in the summary. '
+                        'Write a finding only for something that needs a human decision or attention now (an alert storm, a flapping alert, many pending proposals, a recent high-severity incident). Zero findings is the normal answer for a quiet system. Set "task" to "overview", "refs" to [] and "regex" to "".',
     "noise": _BASE + 'Task "noise": the input "items" are new-pattern / rate-spike findings of the novelty detector (ref, host, ident, level, hits, template; numbers in templates are <N>). '
               'Pick patterns that are clearly harmless, repetitive background chatter (routine info/debug messages, periodic status, cloud polling) and suggest ONE regex per group of similar patterns. '
               'Set "task" to "noise", "refs" to the refs of the items the regex is meant to silence, and "regex" to a SIMPLE Python regular expression (a literal part of the message, escaped; no nested quantifiers, no ".*" alone). '
@@ -114,7 +113,7 @@ def est_tokens(*texts):
 def snapshot(store, now=None):
     """A modell bemenete: a szolgaltatas allapota az elmult WINDOW_H orara. Sosem dob kivetelt (a hiany jelezve van a mezoben)."""
     now = now or aiops.utcnow()
-    snap = {"window_hours": WINDOW_H, "now": aiops.iso(now), "novelty": {}, "alerts": [], "detectors": [], "incident": None, "proposals": {},
+    snap = {"window_hours": WINDOW_H, "now": aiops.iso(now), "novelty": {}, "alerts": [], "incident": None, "proposals": {},
             "notes": ["novelty.known_patterns_baseline is the size of the learned baseline of known log patterns, NOT a number of findings or problems.",
                       "novelty.open_findings are unreviewed new-pattern / rate-spike findings (mostly harmless); they are not incidents.",
                       "Proposals with status approved are changes that were already applied; only status pending waits for a decision.",
@@ -129,17 +128,6 @@ def snapshot(store, now=None):
         snap["alerts"] = [{"time": str(r.get("_time", ""))[:19], "msg": str(r.get("_msg", ""))[:240]} for r in rows]
     except (OSError, ValueError, http.client.HTTPException) as e:
         snap["alerts_error"] = type(e).__name__
-    snap["detectors"] = [{"id": k, "last_hits": v.get("last_hits"), "error": v.get("error", "")} for k, v in sorted(aiops.DETECTOR_STATUS.items())]
-    try:   # a figyelmet igenylo detektorok (letiltott vazlat, tul zajos, hibas): determinisztikus, a 'quiet' csak tajekoztato, ezert kimarad
-        dets_cfg = ((store.current("detectors") or {"content": {}})["content"] or {}).get("detectors", [])
-        try:
-            fired = detectors.fired_30d()
-        except (OSError, ValueError, http.client.HTTPException):
-            fired = {}
-            snap["detector_health_note"] = "firing counts unavailable (log store not reachable)"
-        snap["detector_health"] = [h for h in detectors.health(dets_cfg, fired, aiops.DETECTOR_STATUS) if set(h["flags"]) - {"quiet"}]
-    except Exception as e:  # noqa: BLE001
-        snap["detector_health_error"] = type(e).__name__
     li = aiops.STATUS.get("last_incident") or {}
     if li:
         snap["incident"] = {"window": li.get("window", ""), "all_clear": bool(li.get("all_clear")), "alert": str(li.get("alert", ""))[:240],
@@ -165,18 +153,6 @@ def rule_report(snap):
     for name, n in sorted(fired.items(), key=lambda kv: -kv[1]):
         if n >= 3:
             findings.append({"task": "overview", "severity": "low", "title": f"{name} fired {n} times", "detail": f"Alert {name} fired {n} times in {snap.get('window_hours', WINDOW_H)} h: check whether it flaps or its threshold is too low."})
-    for d in snap.get("detectors") or []:
-        if d.get("error"):
-            findings.append({"task": "overview", "severity": "medium", "title": f"Detector {d.get('id')} fails", "detail": str(d.get("error"))[:300]})
-    dh = snap.get("detector_health") or []
-    waiting = [h for h in dh if "draft-disabled" in h.get("flags", [])]
-    if waiting:
-        findings.append({"task": "overview", "severity": "info", "title": f"{len(waiting)} approved detector draft(s) still disabled",
-                         "detail": "Enable them on the Detectors page, or delete them if they are not needed: " + ", ".join(h["id"] for h in waiting[:6])})
-    for h in dh:
-        if "noisy" in h.get("flags", []):
-            findings.append({"task": "overview", "severity": "low", "title": f"Detector {h['id']} fired {h.get('fired_30d')} times in 30 days",
-                             "detail": "Check whether its filter is too broad or its cooldown too short."})
     inc = snap.get("incident") or {}
     for i in inc.get("issues") or []:
         if not inc.get("all_clear") and i.get("severity") in ("high", "critical"):
@@ -908,10 +884,9 @@ def _run_task(name, store, snap, model, now):
         ctx = {"refs": refs}
     elif name == "coverage_gap":
         try:
-            dets = ((store.current("detectors") or {"content": {}})["content"] or {}).get("detectors", [])
             rls = ((store.current("rules") or {"content": {}})["content"] or {}).get("rules", [])
-            # a meglevo (akar kikapcsolt) szabalyok es detektorok szuroi: amit ezek megneveznek, az mar dontes targya
-            covered = [{"query": r.get("query") or r.get("expr") or ""} for r in rls] + dets
+            # a meglevo (akar kikapcsolt) szabalyok szuroi: amit ezek megneveznek, az mar dontes targya
+            covered = [{"query": r.get("query") or r.get("expr") or ""} for r in rls]
             inp, refs = coverage_input(now, covered, store)
         except (OSError, ValueError, http.client.HTTPException) as e:
             raise ModelError(f"log data unavailable ({type(e).__name__})")

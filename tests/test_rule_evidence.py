@@ -61,6 +61,14 @@ class Evidence(Base):
         ev = aiops.alert_evidence(job, known(noise=["exchange failed upstream"]), T0, T1)
         self.assertEqual((ev["kept"], ev["total"]), ([], 3))              # empty 'kept' with lines = the incident is skipped (run_job)
 
+    def test_replayed_detector_job_from_before_alpha49_still_gets_its_evidence(self):
+        job = {"detector": {"id": "gap", "query": GAP["query"], "mode": "count", "group": {"host": "homesrv"}, "window_min": 60}}
+        ev = aiops.item_evidence(job, known(), T0, T1)
+        self.assertEqual(ev["total"], 3)
+        self.assertIn(GAP["query"], self.queries[0])
+        self.assertIn('host:"homesrv"', self.queries[0])
+        self.assertIsNone(aiops.item_evidence({"detector": {"id": "s", "query": "x", "mode": "absent"}}, known(), T0, T1))
+
     def test_no_evidence_for_unknown_disabled_or_filterless_rules(self):
         aiops.RULES["GapAdguardUpstreamFailed"] = dict(aiops.RULES["GapAdguardUpstreamFailed"], enabled=False)
         for lab in ({"alertname": "Unknown"}, {"alertname": "GapAdguardUpstreamFailed", "host": "homesrv"}, {"alertname": "KumaSomething"}):

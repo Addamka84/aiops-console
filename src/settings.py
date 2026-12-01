@@ -37,8 +37,6 @@ SPEC = {
     "NOVELTY_BACKFILL_DAYS": {"type": "int", "min": 0, "max": 14, "desc": "Baseline pre-filled from this many days of stored logs on first start (0 = none)."},
     "NOVELTY_LEARN_HOURS": {"type": "int", "min": 0, "max": 168, "desc": "Learning period without findings when no history could be loaded (hours)."},
     "NOVELTY_SPIKE_FACTOR": {"type": "int", "min": 2, "max": 1000, "desc": "Report a rate spike when a pattern is this many times more frequent than its own average."},
-    "DETECTOR_MODE": {"type": "choice", "choices": ["on", "off"], "desc": "UI-editable detectors (Detectors page): on | off."},
-    "DETECTOR_INTERVAL_S": {"type": "int", "min": 30, "max": 3600, "desc": "How often all enabled detectors are evaluated (s)."},
     "RULES_SYNC": {"type": "choice", "choices": ["on", "off"], "desc": "Alert rules (Alert rules page): on = every approved revision is written to the shared rules folder and vmalert is reloaded (with verification and automatic restore of the previous file); off = revisions are only saved. Needs the environment variables VMALERT_URL and RULES_DIR."},
     "LLM_API": {"type": "choice", "choices": ["ollama", "openai"], "desc": "Model API of the endpoints: ollama | openai (OpenAI-compatible: vLLM, NIM, llama.cpp server). The API key is the environment variable LLM_API_KEY only."},
     "FLAP_COUNT": {"type": "int", "min": 0, "max": 100, "desc": "An alert that fired this many times within FLAP_WINDOW_H is flapping: it gets a longer cooldown (never for critical). 0 = off."},
@@ -56,7 +54,7 @@ SPEC = {
     "SUPERVISOR_MODEL": {"type": "str0", "desc": "Supervisor model name (separate from MODEL)."},
     "SUPERVISOR_NUM_CTX": {"type": "int", "min": 2048, "max": 1048576, "desc": "Largest supervisor input (tokens; estimated as 4 characters per token)."},
     "SUPERVISOR_TIMEOUT_S": {"type": "int", "min": 10, "max": 3600, "desc": "Maximum duration of one supervisor model call (s)."},
-    "SUPERVISOR_TASKS": {"type": "tasks", "desc": "Supervisor tasks per run (comma separated): overview (state snapshot), noise (suggests noise regexes for open novelty findings; validated, report only), incident_review (reviews recent AI incidents), coverage_gap (high-severity log groups without an alert; validated filter + backtest + disabled detector draft, report only)."},
+    "SUPERVISOR_TASKS": {"type": "tasks", "desc": "Supervisor tasks per run (comma separated): overview (state snapshot), noise (suggests noise regexes for open novelty findings; validated, report only), incident_review (reviews recent AI incidents), coverage_gap (high-severity log groups without an alert; validated filter + backtest + disabled count-rule draft)."},
     "SUPERVISOR_MAX_OUT_TOKENS": {"type": "int", "min": 256, "max": 64000, "desc": "Largest supervisor model output (tokens). A reasoning model (e.g. gpt-oss) also spends tokens on thinking: raise it if runs fail with 'response truncated'."},
     "SUPERVISOR_REASONING": {"type": "choice", "choices": ["", "low", "medium", "high"], "desc": "reasoning_effort sent to the supervisor model (empty = not sent). 'low' makes reasoning models (gpt-oss) faster and cheaper; leave empty for servers that do not know the parameter."},
     "SUPERVISOR_MAX_PROPOSALS_PER_RUN": {"type": "int", "min": 0, "max": 20, "desc": "propose mode: most proposals one run may file."},
@@ -137,12 +135,18 @@ def _coerce(key, spec, v):
     return None, "unsupported type"
 
 
+# Megszunt beallitasok: a regi revizioban maradhatnak, mentesnel csendben kimaradnak (nem hiba; alpha.49: a detektor-motor torlese).
+RETIRED = {"DETECTOR_MODE", "DETECTOR_INTERVAL_S"}
+
+
 def validate(overrides):
     """-> (tisztitott felulirasok, hibak)"""
     if not isinstance(overrides, dict):
         return {}, ["the settings document must be a JSON object"]
     clean, errs = {}, []
     for k, v in overrides.items():
+        if k in RETIRED:
+            continue
         if k not in SPEC:
             errs.append(f"{k}: not an editable setting")
             continue
@@ -165,7 +169,7 @@ def validate(overrides):
 
 def effective(overrides):
     out = {k: aiops.ENV_CFG[k] for k in SPEC}
-    out.update(overrides or {})
+    out.update({k: v for k, v in (overrides or {}).items() if k in SPEC})
     return {k: (list(v) if isinstance(v, list) else v) for k, v in out.items()}
 
 

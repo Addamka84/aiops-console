@@ -12,7 +12,6 @@ import time
 import uuid
 
 import aiops
-import detectors
 import ingest
 import rules
 import rulesync
@@ -22,6 +21,9 @@ import topology
 
 DEFAULTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "defaults", "known.default.json")
 KEYS = ("known", "settings", "topology", "detectors", "ingest", "rules", "maintenance")
+# A 'detectors' kulcs csak olvashato: a motor az alpha.49-ben megszunt (szabalykezelesi terv, 7. lepes); a regi reviziok megmaradnak.
+DETECTORS_RETIRED = ("the detectors engine was removed in 2.0.0-alpha.49: use an alert rule of kind 'count' (Alert rules page) instead;"
+                     " old detector revisions stay readable")
 
 
 class DocError(Exception):
@@ -48,10 +50,7 @@ def validate_doc(key, content):
             raise DocError(errs)
         return content
     if key == "detectors":
-        errs = detectors.validate(content)
-        if errs:
-            raise DocError(errs)
-        return content
+        raise DocError([DETECTORS_RETIRED])
     if key == "ingest":
         errs = ingest.validate(content)
         if errs:
@@ -174,7 +173,6 @@ class Runtime:
         self._known_rev = -1
         self._settings_rev = -1
         self._topo_rev = -1
-        self._det_rev = -1
         self._ing_rev = -1
         self._maint_rev = -1
         self._rules_rev = -1
@@ -217,11 +215,6 @@ class Runtime:
                 cur = self.store.current("topology")
                 aiops.TOPOLOGY = topology.Topology(cur["content"] if cur else {})
                 self._topo_rev = tid
-            did = self.store.revision_id("detectors")
-            if did != self._det_rev:
-                cur = self.store.current("detectors")
-                aiops.DETECTORS = [detectors.full(x) for x in (cur["content"].get("detectors", []) if cur else [])]
-                self._det_rev = did
             rid = self.store.revision_id("rules")
             if rid != self._rules_rev or settings_changed:
                 self._rules_rev = rid

@@ -100,9 +100,9 @@ class WiringTests(IsolatedTestCase):
 
     def test_related_alerts_become_one_incident_after_the_settle_window(self):
         now = aiops.utcnow()
-        aiops.queue_alert(self.state, now, "NFS|", "NFS server 192.0.2.172 not responding", [], None)
-        aiops.queue_alert(self.state, now, "Plex|", "plex flood on homesrv3 / plex", [{"alertname": "ContainerLogFlood", "host": "homesrv3", "appname": "plex"}], None)
-        aiops.queue_alert(self.state, now, "Backup|", "backup to homenas2 failed", [], None)
+        aiops.queue_alert(self.state, now, "NFS|", "NFS server 192.0.2.172 not responding", [])
+        aiops.queue_alert(self.state, now, "Plex|", "plex flood on homesrv3 / plex", [{"alertname": "ContainerLogFlood", "host": "homesrv3", "appname": "plex"}])
+        aiops.queue_alert(self.state, now, "Backup|", "backup to homenas2 failed", [])
         self.assertEqual(self.state["pending"], [])                      # still settling
         aiops.flush_alerts(self.state, now)
         self.assertEqual(self.state["pending"], [])
@@ -119,8 +119,8 @@ class WiringTests(IsolatedTestCase):
 
     def test_unrelated_alerts_stay_separate_incidents(self):
         now = aiops.utcnow()
-        aiops.queue_alert(self.state, now, "NFS|", "NFS server 192.0.2.172 not responding", [], None)
-        aiops.queue_alert(self.state, now, "HA|", "integration1 failed", [], None)
+        aiops.queue_alert(self.state, now, "NFS|", "NFS server 192.0.2.172 not responding", [])
+        aiops.queue_alert(self.state, now, "HA|", "integration1 failed", [])
         for it in self.state["alert_items"]:
             it["ts"] -= 100
         aiops.flush_alerts(self.state, now)
@@ -128,29 +128,28 @@ class WiringTests(IsolatedTestCase):
 
     def test_a_steady_stream_does_not_postpone_the_incident_for_ever(self):
         now = aiops.utcnow()
-        aiops.queue_alert(self.state, now, "NFS|", "NFS server 192.0.2.172 not responding", [], None)
+        aiops.queue_alert(self.state, now, "NFS|", "NFS server 192.0.2.172 not responding", [])
         self.state["alert_items"][0]["ts"] -= 4 * 90 + 1                  # waiting for 4 settle windows
-        aiops.queue_alert(self.state, now, "Plex|", "plex errors homesrv3", [], None)    # a fresh related alert keeps arriving
+        aiops.queue_alert(self.state, now, "Plex|", "plex errors homesrv3", [])    # a fresh related alert keeps arriving
         aiops.flush_alerts(self.state, now)
         self.assertEqual(len(self.state["pending"]), 1)
 
     def test_mode_off_and_missing_topology_create_jobs_immediately(self):
         now = aiops.utcnow()
         aiops.CFG["CORRELATE_MODE"] = "off"
-        aiops.queue_alert(self.state, now, "A|", "x homenas2", [], None)
+        aiops.queue_alert(self.state, now, "A|", "x homenas2", [])
         self.assertEqual((len(self.state["pending"]), self.state["alert_items"]), (1, []))
         aiops.CFG["CORRELATE_MODE"] = "on"
         aiops.TOPOLOGY = None
-        aiops.queue_alert(self.state, now, "B|", "y", [], None)
+        aiops.queue_alert(self.state, now, "B|", "y", [])
         self.assertEqual(len(self.state["pending"]), 2)
         self.assertEqual(self.state["pending"][1]["items"][0]["text"], "y")
 
-    def test_detector_hit_becomes_an_item_with_its_group_resolved(self):
+    def test_alert_labels_resolve_to_cis_and_items_carry_no_detector(self):
         now = aiops.utcnow()
-        det = {"id": "nfs", "name": "NFS", "query": "q", "mode": "count", "group": {"_HOSTNAME": "homesrv3"}, "window_min": 15}
-        aiops.queue_alert(self.state, now, "det:nfs|{}", "[DETECTOR] NFS: 3 matching lines", [], det)
+        aiops.queue_alert(self.state, now, "NFS|", "NFS not responding", [{"alertname": "NFSServerNotResponding", "_HOSTNAME": "homesrv3"}])
         self.assertEqual(self.state["alert_items"][0]["cis"], ["homesrv3"])
-        self.assertEqual(self.state["alert_items"][0]["detector"]["id"], "nfs")
+        self.assertIsNone(self.state["alert_items"][0]["detector"])
 
 
 class EvidenceAggregationTests(IsolatedTestCase):

@@ -81,7 +81,7 @@ const canOperate = () => S.role === 'admin' || S.role === 'operator';   // napi 
 // ---------------------------------------------------------------- shell
 // [id, label, group]: the side menu shows the groups; on a narrow screen it becomes one scrollable row.
 const TABS = [['status', 'Status', 'Monitor'], ['incidents', 'Incidents', 'Monitor'], ['history', 'History', 'Monitor'],
-  ['known', 'Noise & known issues', 'Configure'], ['topology', 'Topology', 'Configure'], ['detectors', 'Detectors', 'Configure'], ['rules', 'Alert rules', 'Configure'], ['ingest', 'Severity & ingest', 'Configure'], ['maintenance', 'Maintenance', 'Configure'], ['settings', 'Settings', 'Configure'],
+  ['known', 'Noise & known issues', 'Configure'], ['topology', 'Topology', 'Configure'], ['rules', 'Alert rules', 'Configure'], ['ingest', 'Severity & ingest', 'Configure'], ['maintenance', 'Maintenance', 'Configure'], ['settings', 'Settings', 'Configure'],
   ['supervisor', 'Supervisor', 'AI'], ['replay', 'Replay & compare', 'AI'], ['proposals', 'Proposals', 'AI']];
 
 // The version comes from the open health endpoint, so it is also shown on the sign-in page.
@@ -137,7 +137,7 @@ async function render() {
     } catch (e) { return renderLogin(e.status === 401 ? 'Invalid token.' : e.message); }
   }
   refreshPendingCount();
-  const page = { status: pageStatus, incidents: pageIncidents, maintenance: pageMaint, known: pageKnown, topology: pageTopology, detectors: pageDetectors, rules: pageRules, ingest: pageIngest, supervisor: pageSupervisor, replay: pageReplay, settings: pageSettings, proposals: pageProposals, history: pageHistory }[S.tab] || pageStatus;
+  const page = { status: pageStatus, incidents: pageIncidents, maintenance: pageMaint, known: pageKnown, topology: pageTopology, rules: pageRules, ingest: pageIngest, supervisor: pageSupervisor, replay: pageReplay, settings: pageSettings, proposals: pageProposals, history: pageHistory }[S.tab] || pageStatus;
   try { await page(); } catch (e) {
     if (e.status === 401) { storage.del('token'); S.token = ''; S.role = null; return renderLogin('Session expired.'); }
     renderShell(h('div', { class: 'err' }, e.message));
@@ -348,7 +348,7 @@ function drawMaint() {
       h('td', {}, canOperate() && w.state !== 'ended' ? h('button', { class: 'btn small', onclick: () => mwEnd(w.id) }, w.state === 'active' ? 'End now' : 'Cancel') : null))) : [];
   renderShell([
     h('h2', {}, 'Maintenance'),
-    h('p', { class: 'muted' }, 'During a planned change (hardware swap, stack redeploy, update), alerts and detector hits on the targets are only logged: no incident, no correlation. With "include dependents" the devices that depend on a target in the topology are covered too.'),
+    h('p', { class: 'muted' }, 'During a planned change (hardware swap, stack redeploy, update), alerts on the targets are only logged: no incident, no correlation. With "include dependents" the devices that depend on a target in the topology are covered too.'),
     x.error ? h('div', { class: 'err' }, x.error) : null,
     d ? h('p', { class: 'small muted' }, 'Revision #' + d.rev + ' · ' + d.suppressed + ' alert(s) logged only because of a window since the service started') : null,
     canOperate() ? h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'New window'),
@@ -578,7 +578,7 @@ function noveltyPanel() {
           : n.advisor && (n.advisor.state === 'learning' || n.advisor.state === 'training') ? 'noise advisor is learning'
             : n.advisor && n.advisor.state === 'insufficient' ? 'noise advisor: not enough labelled patterns yet' : ''].filter(Boolean).join(' · ');
   const text = (x) => x.host + ' | ' + x.ident + ' | ' + x.tmpl;
-  // summary findings (several patterns of one source, or the scan cap) have no single line to build a rule or detector from
+  // summary findings (several patterns of one source, or the scan cap) have no single line to build a rule from
   const summary = (x) => x.key === 'many' || String(x.key || '').startsWith('rollup:');
   const row = (x) => h('tr', {},
     h('td', { class: 'small nowrap' }, fmtTime(x.ts)),
@@ -666,7 +666,7 @@ async function pageStatus() {
           h('dt', {}, 'Next digest'), h('dd', {}, fmtTime(s.next_digest_utc)),
           h('dt', {}, 'Notifications'), h('dd', {}, s.notify_configured ? 'configured' : 'not configured (HA_WEBHOOK_URL)'),
           h('dt', {}, 'Last notification'), h('dd', {}, s.last_notify ? (s.last_notify.ok ? 'ok' : 'FAILED') + ' · ' + s.last_notify.kind + ' · ' + fmtTime(s.last_notify.at) : '-'),
-          h('dt', {}, 'Config revisions'), h('dd', {}, 'known #' + s.config.known_rev + ', topology #' + (s.config.topology_rev || 0) + ', detectors #' + (s.config.detectors_rev || 0) + ', rules #' + (s.config.rules_rev || 0) + ', settings #' + s.config.settings_rev))),
+          h('dt', {}, 'Config revisions'), h('dd', {}, 'known #' + s.config.known_rev + ', topology #' + (s.config.topology_rev || 0) + ', rules #' + (s.config.rules_rev || 0) + ', settings #' + s.config.settings_rev))),
       h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Actions'),
         canOperate() ? h('div', { class: 'row' },
           h('span', { class: 'muted small' }, 'Digest over the last'), hoursInp, h('span', { class: 'muted small' }, 'h'),
@@ -1108,177 +1108,6 @@ function drawTopo() {
   ]);
 }
 
-// ---------------------------------------------------------------- detectors (log rules the service evaluates itself)
-const DET_DEFAULTS = { enabled: true, mode: 'count', threshold: 1, window_min: 15, cooldown_min: 60, action: 'triage', severity: 'medium' };
-const DET_ACTIONS = [['triage', 'Model triage (incident; notifies from the usual severity)'], ['direct', 'Notify directly (no model)'], ['none', 'Record only (Status page and log store)']];
-const DET_TEMPLATES = {
-  burst: { id: 'container-errors', name: 'Error burst in a container', query: 'pipeline:docker appname:"CONTAINER" _msg:~"(?i)(error|fatal|panic)"', group_by: [], threshold: 20, window_min: 15 },
-  silence: { id: 'source-silent', name: 'Source went silent', query: 'pipeline:syslog host:"HOSTNAME"', mode: 'absent', window_min: 30, action: 'direct', severity: 'high' },
-  message: { id: 'message-seen', name: 'A specific message appeared', query: '"Out of memory"', group_by: ['host'], threshold: 1, window_min: 15 },
-};
-S.det = null;
-const detNorm = (d) => ({ detectors: (d && d.detectors) || [] });
-const detFull = (d) => Object.assign({}, DET_DEFAULTS, d);
-async function loadDet() {
-  const [r, st, hl] = await Promise.all([api('GET', '/api/v1/config/detectors'), api('GET', '/api/v1/detectors/status').catch(() => null), api('GET', '/api/v1/detectors/health').catch(() => null)]);
-  const keep = S.det || {};
-  S.det = { rev: r.id, base: detNorm(r.content), draft: clone(detNorm(r.content)), edit: null, status: st, health: hl, bt: null, btError: '', btHours: keep.btHours || 168, diff: null, comment: '', error: '' };
-}
-function detSummary(d) {
-  const f = detFull(d);
-  return f.mode === 'absent' ? 'no matching line for ' + f.window_min + ' min'
-    : '≥ ' + f.threshold + ' in ' + f.window_min + ' min' + ((f.group_by || []).length ? ' per ' + f.group_by.join(', ') : '');
-}
-// Detector health: which detectors fired in 30 days, which approved drafts were never switched on, which are too noisy or failing.
-const DET_FLAG = { 'draft-disabled': ['b-stale', 'approved draft, still disabled', 'Approved but never switched on: tick On in the table below and save, or remove it.'],
-  disabled: ['b-unknown', 'disabled', 'Switched off.'], noisy: ['sev-medium', 'noisy', 'Fired very often: the filter may be too broad or the cooldown too short.'],
-  error: ['sev-high', 'error', 'The last evaluation failed.'], quiet: ['b-unknown', 'quiet 30 d', 'Enabled but did not fire in 30 days. Normal for a rare condition.'] };
-function detHealthPanel(hl) {
-  if (!hl || !hl.detectors) return null;
-  const c = hl.counts || {};
-  const flagged = hl.detectors.filter((x) => x.flags.some((f) => f !== 'quiet'));
-  return h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Detector health (last 30 days)'),
-    h('p', { class: 'muted small' }, (c['draft-disabled'] || 0) + ' approved draft(s) still disabled · ' + (c.noisy || 0) + ' noisy (≥ ' + hl.noisy_30d + ' firings) · ' + (c.error || 0) + ' failing · '
-      + (c.quiet || 0) + ' quiet for 30 days (not a problem by itself)' + (hl.fired_error ? ' · firing counts unavailable (' + hl.fired_error + ')' : '')),
-    flagged.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Detector', 'Fired (30 d)', 'Last fired', 'Flags'].map((x) => h('th', {}, x)))),
-      h('tbody', {}, flagged.map((x) => h('tr', {}, h('td', {}, h('strong', {}, x.name), h('div', { class: 'mono small muted' }, x.id)), h('td', { class: 'num' }, String(x.fired_30d)),
-        h('td', { class: 'small nowrap' }, x.last_fired ? fmtTime(x.last_fired) : '-'),
-        h('td', {}, x.flags.filter((f) => f !== 'quiet').map((f) => [h('span', { class: 'badge ' + DET_FLAG[f][0], title: DET_FLAG[f][2] }, DET_FLAG[f][1]), ' '])))))) : h('p', { class: 'muted' }, 'Nothing needs attention.'));
-}
-function detEditStart(d, isNew) { S.det.edit = { isNew, orig: d.id, d: clone(detFull(d)) }; S.det.bt = null; S.det.btError = ''; drawDet(); }
-function detEditApply() {
-  const e = S.det.edit, d = e.d, list = S.det.draft.detectors;
-  if (!d.id) { toast('The id is required.', true); return; }
-  if (!d.name) d.name = d.id;
-  if (d.mode === 'absent') { d.group_by = []; }
-  const out = Object.assign({}, d);
-  for (const k of ['note']) { if (!out[k]) delete out[k]; }
-  if (!out.group_by || !out.group_by.length) delete out.group_by;
-  if (out.enabled === true) delete out.enabled;
-  for (const [k, v] of Object.entries(DET_DEFAULTS)) { if (out[k] === v && k !== 'enabled') delete out[k]; }
-  if (e.isNew) list.push(out); else list[list.findIndex((x) => x.id === e.orig)] = out;
-  S.det.edit = null; S.det.bt = null; S.det.diff = null;
-  drawDet();
-}
-async function detBacktest() {
-  S.det.btError = ''; S.det.bt = null;
-  const d = Object.assign({}, S.det.edit.d);
-  if (d.mode === 'absent') d.group_by = [];
-  try { S.det.bt = await api('POST', '/api/v1/test/detector', { detector: d, hours: S.det.btHours }); } catch (e) { S.det.btError = e.message; }
-  drawDet();
-}
-async function detDiff() {
-  try { S.det.diff = (await api('POST', '/api/v1/config/detectors/diff', { content: S.det.draft })).diff; } catch (e) { toast(e.message, true); }
-  drawDet();
-}
-async function detSubmit(kind) {
-  const t = S.det, comment = t.comment.trim();
-  if (!comment) { toast('Add a short comment (what and why).', true); return; }
-  t.error = '';
-  try {
-    if (kind === 'save') { const r = await api('PUT', '/api/v1/config/detectors', { content: t.draft, comment }); toast(r.changed ? 'Saved as revision ' + r.rev + '; active now.' : 'No changes.'); S.det.comment = ''; await loadDet(); }
-    else { const r = await api('POST', '/api/v1/proposals', { key: 'detectors', content: t.draft, comment }); toast('Proposal #' + r.id + ' created.'); t.comment = ''; refreshPendingCount(); }
-  } catch (e) { S.det.error = e.message; toast('Rejected: see the message above', true); }
-  drawDet();
-}
-const pageDetectors = async () => { if (!S.det) await loadDet(); else { try { S.det.status = await api('GET', '/api/v1/detectors/status'); } catch (e) { /* keep the old one */ } try { S.det.health = await api('GET', '/api/v1/detectors/health'); } catch (e) { /* keep the old one */ } } drawDet(); };
-
-function detEditor() {
-  const e = S.det.edit, d = e.d, t = S.det;
-  const lab = (text, node, hint) => h('div', { style: 'margin-bottom:6px' }, h('div', { class: 'muted small' }, text), node, hint ? h('div', { class: 'muted small' }, hint) : null);
-  const num = (key, min, max) => h('input', { type: 'number', min, max, style: 'width:110px', value: d[key], oninput: (ev) => { d[key] = ev.target.value === '' ? '' : Number(ev.target.value); } });
-  const selOf = (key, opts) => h('select', { onchange: (ev) => { d[key] = ev.target.value; if (key === 'mode') drawDet(); } },
-    opts.map((o) => (Array.isArray(o) ? o : [o, o])).map(([v, l]) => h('option', { value: v, selected: v === d[key] }, l)));
-  const absent = d.mode === 'absent';
-  const bt = t.bt;
-  const btBox = h('div', { class: 'panel', style: 'background:var(--bg)' },
-    h('div', { class: 'row' }, h('strong', { class: 'grow' }, 'Backtest on the stored logs'),
-      h('select', { onchange: (ev) => { t.btHours = Number(ev.target.value); } }, [[24, '24 h'], [72, '3 days'], [168, '7 days'], [336, '14 days']].map(([n, l]) => h('option', { value: n, selected: n === t.btHours }, l))),
-      h('button', { class: 'btn primary', onclick: detBacktest }, 'Run backtest')),
-    h('p', { class: 'muted small' }, 'Replays this rule (unsaved edits included) over consecutive windows of the past and shows when it would have fired. Nothing is sent or changed.'),
-    t.btError ? h('div', { class: 'err' }, t.btError) : null,
-    bt ? h('div', {},
-      bt.no_match ? h('div', { class: 'err' }, absent ? 'The filter matches nothing at all in this period: a silence rule on a source that never logs would fire all the time. Check the filter.' : 'The filter matched no lines in this period. Check the filter.')
-        : h('p', {}, h('strong', {}, bt.firings + ' firing' + (bt.firings === 1 ? '' : 's')), ' in ' + bt.hours + ' h (' + (bt.events_total || 0) + ' qualifying windows of ' + bt.window_min + ' min, ' + fmtN(bt.total) + ' matching lines in total). ',
-          h('span', { class: 'muted' }, 'Each firing is one incident analysis / notification (cooldown ' + d.cooldown_min + ' min applied).')),
-      (bt.samples && bt.samples.length) ? h('div', {}, h('div', { class: 'muted small' }, 'Most frequent matching messages'), bt.samples.map((s) => h('div', { class: 'mono small' }, fmtN(s.hits) + '×  ' + s.msg))) : null,
-      (bt.events && bt.events.length) ? h('table', { style: 'margin-top:8px' }, h('thead', {}, h('tr', {}, ['Window starting', 'Group', 'Lines', ''].map((x) => h('th', {}, x)))),
-        h('tbody', {}, bt.events.slice(-25).map((ev) => h('tr', { class: ev.fires ? '' : 'unused' }, h('td', { class: 'small nowrap' }, fmtTime(ev.time)),
-          h('td', { class: 'mono small' }, Object.entries(ev.group || {}).map(([k, v]) => k + '=' + v).join(' ') || '-'),
-          h('td', { class: 'num' }, absent ? '0' : fmtN(ev.hits)), h('td', { class: 'small' }, ev.fires ? 'fires' : 'cooldown'))))) : null,
-      bt.events_total > 25 ? h('p', { class: 'muted small' }, 'Showing the latest 25 of ' + bt.events_total + '.') : null) : null);
-  return h('div', { class: 'panel', id: 'det-editor' },
-    h('h3', { style: 'margin-top:0' }, e.isNew ? 'New detector' : 'Edit ' + e.orig),
-    h('div', { class: 'grid' },
-      h('div', {},
-        lab('ID (unique; lowercase letters, digits, - _ .)', h('input', { class: 'mono', style: 'width:100%', value: d.id || '', oninput: (ev) => { d.id = ev.target.value; } })),
-        lab('Name', h('input', { style: 'width:100%', value: d.name || '', oninput: (ev) => { d.name = ev.target.value; } })),
-        lab('Log filter (LogsQL, no pipes; the window is added for you)', h('textarea', { class: 'mono', rows: 3, style: 'width:100%', value: d.query || '', oninput: (ev) => { d.query = ev.target.value; } }),
-          'Examples: appname:"plex" _msg:~"(?i)error"   ·   host:"homeassistant"   ·   "Out of memory"'),
-        lab('Note', h('input', { style: 'width:100%', value: d.note || '', oninput: (ev) => { d.note = ev.target.value; } }))),
-      h('div', {},
-        lab('Fires when', selOf('mode', [['count', 'enough matching lines'], ['absent', 'no matching line at all (silence)']])),
-        absent ? null : lab('Threshold (lines in the window)', num('threshold', 1, 1000000)),
-        lab('Window (minutes, 5-1440)', num('window_min', 5, 1440)),
-        absent ? null : lab('Group by (comma separated fields, optional: one firing per group)', h('input', { class: 'mono', style: 'width:100%', value: (d.group_by || []).join(', '), placeholder: 'host, appname',
-          oninput: (ev) => { d.group_by = ev.target.value.split(',').map((x) => x.trim()).filter(Boolean); } })),
-        lab('Cooldown (minutes: no repeat for the same group)', num('cooldown_min', 5, 10080)),
-        lab('Action', selOf('action', DET_ACTIONS)),
-        lab('Severity (for "direct" and "record only")', selOf('severity', ['info', 'low', 'medium', 'high', 'critical'])),
-        h('label', { class: 'row small' }, h('input', { type: 'checkbox', checked: d.enabled !== false, onchange: (ev) => { d.enabled = ev.target.checked; } }), ' Enabled'))),
-    btBox,
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: detEditApply }, 'Apply to draft'),
-      h('button', { class: 'btn', onclick: () => { S.det.edit = null; S.det.bt = null; drawDet(); } }, 'Cancel')));
-}
-function drawDet() {
-  const t = S.det, d = t.draft, dirty = !same(d, t.base);
-  const stMap = {};
-  ((t.status && t.status.detectors) || []).forEach((s) => { stMap[s.id] = s; });
-  const rows = d.detectors.map((x) => {
-    const f = detFull(x), s = stMap[f.id];
-    return h('tr', { class: f.enabled === false ? 'unused' : '' },
-      h('td', {}, h('input', { type: 'checkbox', title: 'Enabled', checked: f.enabled !== false, onchange: (ev) => { x.enabled = ev.target.checked; if (x.enabled) delete x.enabled; else x.enabled = false; t.diff = null; drawDet(); } })),
-      h('td', {}, h('strong', {}, f.name || f.id), h('div', { class: 'muted small mono' }, f.id)),
-      h('td', { class: 'small' }, detSummary(f), h('div', { class: 'mono muted' }, f.query)),
-      h('td', { class: 'small' }, f.action === 'triage' ? 'model triage' : f.action === 'direct' ? 'direct (' + f.severity + ')' : 'record (' + f.severity + ')'),
-      h('td', { class: 'small' }, !s ? h('span', { class: 'muted' }, dirty ? 'unsaved' : 'not evaluated yet')
-        : s.error ? h('span', { class: 'badge sev-high', title: s.error }, 'error') : h('span', { class: 'muted' }, s.last_eval ? 'checked ' + fmtTime(s.last_eval) : '-'),
-        s && s.last_fired ? h('div', { class: 'muted' }, 'fired ' + fmtTime(s.last_fired)) : null),
-      h('td', { class: 'nowrap' }, h('button', { class: 'btn small', onclick: () => detEditStart(x, false) }, 'Edit'), ' ',
-        h('button', { class: 'icon', title: 'Remove', onclick: () => { if (confirm('Remove detector ' + (f.name || f.id) + '?')) { d.detectors = d.detectors.filter((y) => y.id !== x.id); t.diff = null; drawDet(); } } }, '×')));
-  });
-  const recent = (t.status && t.status.recent) || [];
-  const bar = h('div', { class: 'savebar' },
-    t.diff !== null ? diffEl(t.diff) : null,
-    t.error ? h('div', { class: 'err' }, t.error) : null,
-    h('div', { class: 'row', style: t.diff !== null ? 'margin-top:8px' : '' },
-      h('input', { class: 'grow', placeholder: 'Comment: what and why', value: t.comment, oninput: (e) => { t.comment = e.target.value; } }),
-      h('button', { class: 'btn', disabled: !dirty, onclick: detDiff }, 'Preview diff'),
-      h('button', { class: 'btn', disabled: !dirty, onclick: () => { S.det.draft = clone(S.det.base); S.det.edit = null; S.det.diff = null; S.det.bt = null; drawDet(); } }, 'Discard edits'),
-      h('button', { class: 'btn', disabled: !dirty, onclick: () => detSubmit('propose') }, 'Propose'),
-      isAdmin() ? h('button', { class: 'btn primary', disabled: !dirty, onclick: () => detSubmit('save') }, 'Save') : null),
-    h('div', { class: 'muted small', style: 'margin-top:6px' }, 'Revision #' + t.rev + (dirty ? ' · unsaved changes' : '') + (isAdmin() ? '' : ' · read-only token: use Propose, an admin approves.')));
-  const tplSel = h('select', { onchange: (ev) => {
-    const v = ev.target.value; ev.target.value = '';
-    if (v === 'blank') detEditStart({ id: '', name: '', query: '' }, true); else if (DET_TEMPLATES[v]) detEditStart(DET_TEMPLATES[v], true);
-  } }, [['', '+ Add detector…'], ['blank', 'Blank'], ['burst', 'Template: error burst in a container'], ['silence', 'Template: a source went silent'], ['message', 'Template: a specific message appeared']]
-    .map(([v, l]) => h('option', { value: v }, l)));
-  renderShell([
-    h('h2', {}, 'Detectors'),
-    h('p', { class: 'muted' }, 'Rules over the logs that the service evaluates itself, every ' + ((t.status && t.status.interval_s) || 60) + ' s' + (t.status && t.status.mode === 'off' ? ' (currently OFF: setting DETECTOR_MODE)' : '') +
-      '. A firing becomes a model-triaged incident (noise rules, snoozes and the topology apply), a direct notification, or just a record. Always run the backtest before saving: it shows how often the rule would have fired.'),
-    t.edit ? detEditor() : null,
-    detHealthPanel(t.health),
-    h('div', { class: 'panel' }, h('div', { class: 'row' }, h('h3', { class: 'grow', style: 'margin:0' }, 'Detectors (' + d.detectors.length + ')'), tplSel),
-      d.detectors.length ? h('table', {}, h('thead', {}, h('tr', {}, ['On', 'Detector', 'Condition', 'Action', 'State', ''].map((x) => h('th', {}, x)))), h('tbody', {}, rows))
-        : h('p', { class: 'muted' }, 'No detectors yet. Start from a template: error burst in a container, a source going silent, or a specific message.')),
-    recent.length ? h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Recent firings'),
-      h('table', {}, h('tbody', {}, recent.map((r) => h('tr', {}, h('td', { class: 'small nowrap' }, fmtTime(r._time)), h('td', {}, r.name || r.detector),
-        h('td', { class: 'mono small' }, r.group && r.group !== '{}' ? r.group : ''), h('td', { class: 'num small' }, r.hits + ' lines'), h('td', { class: 'small' }, r.action)))))) : null,
-    bar,
-  ]);
-}
-
 // ---------------------------------------------------------------- settings
 async function pageSettings() {
   const r = await api('GET', '/api/v1/config/settings');
@@ -1361,7 +1190,7 @@ async function pageProposals() {
     try {
       const r = await api('POST', '/api/v1/proposals/' + id + '/' + what + (q ? '?' + q : ''));
       toast('Proposal #' + id + ' ' + what + 'd.' + (r && r.enabled && r.enabled.length ? ' Enabled: ' + r.enabled.join(', ') + '.' : '') + (r && r.enable_error ? ' Could not enable: ' + r.enable_error : ''), !!(r && r.enable_error));
-      S.draft = null; S.det = null; render();
+      S.draft = null; render();
     } catch (e) { toast(e.message, true); }
   };
   const card = (p) => {
@@ -1371,7 +1200,7 @@ async function pageProposals() {
       try { const x = await api('GET', '/api/v1/proposals/' + p.id); body.replaceChildren(...[evidenceEl(x.evidence), diffEl(x.diff)].filter(Boolean)); } catch (e) { body.textContent = e.message; }
     } }, h('summary', {}, 'Show impact and changes'), body);
     // a vazlatok (Supervisor, '+ rule') kikapcsolva erkeznek: a jovahagyassal egy lepesben be is kapcsolhatok
-    const draft = p.key === 'detectors' || (p.key === 'rules' && /\bdisabled\b/i.test(p.comment || ''));
+    const draft = p.key === 'rules' && /\bdisabled\b/i.test(p.comment || '');
     const enBox = draft && p.status === 'pending' && isAdmin() ? h('input', { type: 'checkbox', checked: true }) : null;
     return h('div', { class: 'panel' },
       h('div', { class: 'row' }, h('strong', {}, '#' + p.id), h('span', { class: 'badge b-unknown' }, p.key), stateBadge(p.status),
@@ -1381,7 +1210,7 @@ async function pageProposals() {
       h('p', {}, p.comment), det,
       p.status === 'pending' && isAdmin() ? h('div', { class: 'row', style: 'margin-top:8px' },
         h('button', { class: 'btn primary', disabled: p.stale && p.merge !== 'clean', onclick: () => decide(p.id, 'approve', false, enBox && enBox.checked) }, p.stale && p.merge === 'clean' ? 'Approve (merge)' : 'Approve'),
-        enBox ? h('label', { class: 'small', title: 'Drafts arrive disabled. Tick to switch the newly added item(s) on in the same step (a second revision, easy to roll back).' }, enBox, p.key === 'rules' ? ' enable the new rule' : ' enable the new detector') : null,
+        enBox ? h('label', { class: 'small', title: 'Drafts arrive disabled. Tick to switch the newly added item(s) on in the same step (a second revision, easy to roll back).' }, enBox, ' enable the new rule') : null,
         p.stale && p.merge !== 'clean' ? h('button', { class: 'btn', onclick: () => confirm('Conflicting changes in ' + (p.conflicts || []).join(', ') + '. Apply the proposal as written? This overwrites the newer changes there.') && decide(p.id, 'approve', true) }, 'Approve anyway (overwrite)') : null,
         h('button', { class: 'btn danger', onclick: () => decide(p.id, 'reject') }, 'Reject')) : null);
   };
@@ -1416,7 +1245,7 @@ async function pageSupervisor() {
           f.query ? h('div', {}, 'Suggested filter: ', h('code', {}, f.query)) : null,
           f.backtest ? h('div', { class: 'muted' }, 'Backtest ' + (f.backtest.hours / 24) + ' d: ' + f.backtest.firings + ' firing(s), ' + f.backtest.total + ' matching line(s)') : null,
           f.noise_scan ? h('div', { class: 'muted' }, '7-day scan: ' + f.noise_scan.lines + ' line(s) in ' + f.noise_scan.templates + ' template(s); covers ' + f.noise_scan.refs_matched + '/' + f.noise_scan.refs + ' referenced; ' + f.noise_scan.collateral_templates + ' other template(s) of the same source' + (f.noise_scan.collateral && f.noise_scan.collateral.length ? ' (e.g. ' + f.noise_scan.collateral[0].text + ')' : '')) : null,
-          f.draft ? h('details', {}, h('summary', { class: 'muted' }, 'Detector draft (disabled, not applied)'), h('pre', { class: 'diff' }, JSON.stringify(f.draft, null, 1))) : null,
+          f.draft ? h('details', {}, h('summary', { class: 'muted' }, 'Rule draft (disabled, not applied)'), h('pre', { class: 'diff' }, JSON.stringify(f.draft, null, 1))) : null,
           f.refs && f.refs.length ? h('div', { class: 'muted' }, 'refs: ' + f.refs.join(', ')) : null))))) : null,
     (r.report.proposals || []).length ? h('div', { class: 'note' }, 'Filed for approval: ', (r.report.proposals).map((p, i) => [i ? ', ' : '', h('a', { href: '#', onclick: (e) => { e.preventDefault(); go('proposals'); } }, '#' + p.id), ' (' + p.key + ')'])) : null,
     (r.report.proposals_skipped || []).length ? h('details', {}, h('summary', { class: 'muted small' }, (r.report.proposals_skipped.length) + ' suggestion(s) not filed (duplicate, limit, ...)'),

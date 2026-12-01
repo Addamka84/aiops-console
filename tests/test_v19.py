@@ -179,7 +179,7 @@ class KumaLabelTests(IsolatedTestCase):
         aiops.TOPOLOGY = topo
         try:
             st = {"pending": [], "recent_alert_keys": {}, "incident_times": [], "alert_items": []}
-            aiops.queue_alert(st, aiops.utcnow(), "KumaMonitorDown|", "[FIRING] KumaMonitorDown x1", labs, None)
+            aiops.queue_alert(st, aiops.utcnow(), "KumaMonitorDown|", "[FIRING] KumaMonitorDown x1", labs)
         finally:
             aiops.TOPOLOGY = saved
         self.assertEqual(st["alert_items"][0]["cis"], ["nihil"])
