@@ -24,7 +24,7 @@ jobs:
       # on a tag build, test_version_consistency also checks that the tag names the version in the code
       - run: python -m unittest discover -s tests
 
-  # Blocking gates (since v2.0.0-alpha.44): lint, type check (since alpha.50), UI syntax, dependency audit. Coverage stays report-only (no threshold yet).
+  # Blocking gates (since v2.0.0-alpha.44): lint, type check (since alpha.50), UI syntax, evalkit safety gates (since alpha.51), dependency audit. Coverage stays report-only (no threshold yet).
   quality:
     runs-on: ubuntu-latest
     steps:
@@ -45,6 +45,9 @@ jobs:
       - id: ui
         name: UI syntax (node --check)
         run: node --check src/ui/app.js
+      - id: evalgate
+        name: evalkit safety gates (synthetic data, no model)
+        run: python tools/eval_gate.py
       - id: audit
         name: dependency audit (pip-audit)
         run: pip-audit -r requirements.txt
@@ -64,6 +67,7 @@ jobs:
             echo "| ruff E9,F | ${{ steps.ruff.outcome }} |"
             echo "| mypy (check_untyped_defs) | ${{ steps.mypy.outcome }} |"
             echo "| node --check app.js | ${{ steps.ui.outcome }} |"
+            echo "| evalkit safety gates | ${{ steps.evalgate.outcome }} |"
             echo "| pip-audit | ${{ steps.audit.outcome }} |"
             echo "| coverage run (report-only) | ${{ steps.coverage.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"

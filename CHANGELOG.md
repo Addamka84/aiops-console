@@ -4,6 +4,14 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.51] - 2026-12-02
+
+### Added
+- CI gate: the evalkit safety checks run on fixed synthetic data in the `quality` job (`tools/eval_gate.py`, about 2 s, no model). The good rule set must pass both safety gates (no `must_keep` event suppressed, every real incident surfaced), and a deliberately broad rule set must fail the change gate, so a gate that silently always passes is caught too. A failure stops the release.
+
+### Changed
+- README restructured: features, design principles, install and evalkit usage up front; the API reference moved to `docs/api.md`, the Supervisor details to `docs/supervisor.md`.
+
 ## [2.0.0-alpha.50] - 2026-12-02
 
 ### `aiops.py` split into modules (no behaviour change)
