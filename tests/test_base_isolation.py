@@ -9,6 +9,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import _base  # noqa: E402
 import aiops  # noqa: E402
+import vlogs  # noqa: E402
+import core  # noqa: E402
 import rulesync  # noqa: E402
 from _base import IsolatedTestCase  # noqa: E402
 
@@ -41,28 +43,38 @@ class IsolationTests(IsolatedTestCase):
         self.assertTrue(_run_inner(Inner, "test_short").wasSuccessful())
 
     def test_globals_are_restored_in_place(self):
-        cfg, worker = aiops.CFG, rulesync._worker
+        cfg, worker = core.CFG, rulesync._worker
         before_timeout, before_store = cfg.get("GEN_TIMEOUT"), worker.get("store")
 
         class Inner(IsolatedTestCase):
             def test_mutate(self):
-                aiops.CFG["GEN_TIMEOUT"] = 12345
-                aiops.CFG["ZZ_NEW_KEY"] = 1
+                core.CFG["GEN_TIMEOUT"] = 12345
+                core.CFG["ZZ_NEW_KEY"] = 1
                 rulesync._worker["store"] = object()
-                aiops.TOPOLOGY = object()
+                core.TOPOLOGY = object()
                 aiops.COMMANDS.put("x")
                 aiops.WAKE.set()
 
-        topo = aiops.TOPOLOGY
+        topo = core.TOPOLOGY
         wake = aiops.WAKE.is_set()
         self.assertTrue(_run_inner(Inner, "test_mutate").wasSuccessful())
-        self.assertIs(aiops.CFG, cfg)  # same object: references held elsewhere stay valid
-        self.assertEqual(aiops.CFG.get("GEN_TIMEOUT"), before_timeout)
-        self.assertNotIn("ZZ_NEW_KEY", aiops.CFG)
+        self.assertIs(core.CFG, cfg)  # same object: references held elsewhere stay valid
+        self.assertEqual(core.CFG.get("GEN_TIMEOUT"), before_timeout)
+        self.assertNotIn("ZZ_NEW_KEY", core.CFG)
         self.assertIs(rulesync._worker.get("store"), before_store)
-        self.assertIs(aiops.TOPOLOGY, topo)
+        self.assertIs(core.TOPOLOGY, topo)
         self.assertTrue(aiops.COMMANDS.empty())
         self.assertEqual(aiops.WAKE.is_set(), wake)
+
+    def test_an_unreplaced_log_store_call_fails_fast(self):
+        import time
+        if core.ENV_CFG["VL_URL"] != _base.REFUSED:
+            self.skipTest("VL_URL set by the environment")
+        t0 = time.monotonic()
+        with self.assertRaises(OSError):
+            vlogs.vl_query("*", timeout=30)
+        self.assertLess(time.monotonic() - t0, 10.0)   # refused, not timed out (Windows retries a refused connect for ~2 s)
+        self.assertEqual(core.ENV_CFG["OLLAMA_URLS"], [_base.REFUSED])
 
 
 if __name__ == "__main__":

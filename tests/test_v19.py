@@ -12,6 +12,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("STATE_FILE", os.path.join(os.environ.get("TEMP", "/tmp"), "aiops-test-state.json"))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import aiops  # noqa: E402
+import alertev  # noqa: E402
+import llm  # noqa: E402
+import vlogs  # noqa: E402
+import core  # noqa: E402
 
 GOOD = {"summary": "ok", "all_clear": True, "issues": []}
 
@@ -63,24 +67,24 @@ def fake_openai(models=("big-model",), content=None, calls=None, reject_schema=F
 
 class OpenAITests(IsolatedTestCase):
     def setUp(self):
-        self.saved = dict(aiops.CFG)
-        aiops.CFG.update({"LLM_API": "openai", "MODEL": "big-model", "PROBE_TIMEOUT": 2, "GEN_TIMEOUT": 5, "LLM_API_KEY": "",
+        self.saved = dict(core.CFG)
+        core.CFG.update({"LLM_API": "openai", "MODEL": "big-model", "PROBE_TIMEOUT": 2, "GEN_TIMEOUT": 5, "LLM_API_KEY": "",
                           "ALLOWED_LLM_HOSTS": ["127.0.0.1"]})   # a hamis szerver a loopbacken: a kulcs csak engedelyezett hosztra megy (alpha.30)
-        aiops._OPENAI_NO_SCHEMA.clear()
+        llm._OPENAI_NO_SCHEMA.clear()
 
     def tearDown(self):
-        aiops.CFG.clear()
-        aiops.CFG.update(self.saved)
-        aiops._OPENAI_NO_SCHEMA.clear()
+        core.CFG.clear()
+        core.CFG.update(self.saved)
+        llm._OPENAI_NO_SCHEMA.clear()
 
     def test_probe_and_chat_roundtrip(self):
         calls = []
         srv, url = serve(fake_openai(calls=calls))
         try:
-            pool = aiops.EndpointPool([url], "big-model")
+            pool = llm.EndpointPool([url], "big-model")
             ep = pool.pick()
             self.assertEqual(ep["url"], url)
-            resp = aiops.ollama_chat(url, "sys", "user")
+            resp = llm.ollama_chat(url, "sys", "user")
         finally:
             srv.shutdown()
         self.assertEqual(resp["message"]["content"], json.dumps(GOOD))
@@ -90,33 +94,33 @@ class OpenAITests(IsolatedTestCase):
         self.assertEqual(post[1], "/v1/chat/completions")
         self.assertEqual(post[2]["response_format"]["type"], "json_schema")          # the output schema is requested
         self.assertEqual(post[2]["messages"][0], {"role": "system", "content": "sys"})
-        self.assertEqual(aiops.parse_output(resp["message"]["content"])["all_clear"], True)
+        self.assertEqual(llm.parse_output(resp["message"]["content"])["all_clear"], True)
 
     def test_probe_rejects_a_missing_model_and_a_bad_key(self):
         srv, url = serve(fake_openai(models=("other",), key="secret"))
         try:
-            self.assertFalse(aiops.EndpointPool([url], "big-model")._probe({"url": url})[0])        # 401: no key
-            aiops.CFG["LLM_API_KEY"] = "secret"
-            ok, why = aiops.EndpointPool([url], "big-model")._probe({"url": url})
+            self.assertFalse(llm.EndpointPool([url], "big-model")._probe({"url": url})[0])        # 401: no key
+            core.CFG["LLM_API_KEY"] = "secret"
+            ok, why = llm.EndpointPool([url], "big-model")._probe({"url": url})
             self.assertFalse(ok)
             self.assertIn("nincs a vegponton", why)                                                  # authenticated, but the model is not served
-            self.assertTrue(aiops.EndpointPool([url], "other")._probe({"url": url})[0])
+            self.assertTrue(llm.EndpointPool([url], "other")._probe({"url": url})[0])
         finally:
             srv.shutdown()
 
     def test_api_key_is_sent_as_a_bearer_token(self):
         calls = []
         srv, url = serve(fake_openai(calls=calls, key="k-123"))
-        aiops.CFG["LLM_API_KEY"] = "k-123"
+        core.CFG["LLM_API_KEY"] = "k-123"
         try:
-            self.assertIsNotNone(aiops.ollama_chat(url, "s", "u"))
+            self.assertIsNotNone(llm.ollama_chat(url, "s", "u"))
         finally:
             srv.shutdown()
-        with self.assertRaises(aiops.OllamaError):
+        with self.assertRaises(llm.OllamaError):
             srv2, url2 = serve(fake_openai(key="k-123"))
-            aiops.CFG["LLM_API_KEY"] = ""
+            core.CFG["LLM_API_KEY"] = ""
             try:
-                aiops.ollama_chat(url2, "s", "u")
+                llm.ollama_chat(url2, "s", "u")
             finally:
                 srv2.shutdown()
 
@@ -124,8 +128,8 @@ class OpenAITests(IsolatedTestCase):
         calls = []
         srv, url = serve(fake_openai(calls=calls, reject_schema=True))
         try:
-            r1 = aiops.ollama_chat(url, "s", "u")
-            r2 = aiops.ollama_chat(url, "s", "u")
+            r1 = llm.ollama_chat(url, "s", "u")
+            r2 = llm.ollama_chat(url, "s", "u")
         finally:
             srv.shutdown()
         fmts = [c[2]["response_format"]["type"] for c in calls if c[0] == "POST"]
@@ -136,17 +140,17 @@ class OpenAITests(IsolatedTestCase):
         for kw in ({"finish": "length"}, {"status": 500}):
             srv, url = serve(fake_openai(**kw))
             try:
-                with self.assertRaises(aiops.OllamaError):
-                    aiops.ollama_chat(url, "s", "u")
+                with self.assertRaises(llm.OllamaError):
+                    llm.ollama_chat(url, "s", "u")
             finally:
                 srv.shutdown()
 
     def test_unreachable_endpoint_is_an_error_not_a_crash(self):
-        with self.assertRaises(aiops.OllamaError):
-            aiops.ollama_chat("http://127.0.0.1:1", "s", "u")
+        with self.assertRaises(llm.OllamaError):
+            llm.ollama_chat("http://127.0.0.1:1", "s", "u")
 
     def test_ollama_mode_is_unchanged(self):
-        aiops.CFG["LLM_API"] = "ollama"
+        core.CFG["LLM_API"] = "ollama"
         calls = []
 
         class H(BaseHTTPRequestHandler):
@@ -163,7 +167,7 @@ class OpenAITests(IsolatedTestCase):
                 self.wfile.write(data)
         srv, url = serve(H)
         try:
-            aiops.ollama_chat(url, "s", "u")
+            llm.ollama_chat(url, "s", "u")
         finally:
             srv.shutdown()
         self.assertEqual(calls[0][0], "/api/chat")
@@ -172,68 +176,68 @@ class OpenAITests(IsolatedTestCase):
 class KumaLabelTests(IsolatedTestCase):
     def test_the_monitor_label_is_kept_and_resolves_through_a_topology_alias(self):
         import topology
-        labs = aiops.alert_labels(json.dumps([{"labels": {"alertname": "KumaMonitorDown", "monitor": "GameSRV - CS1.6", "severity": "warning", "junk": "x"}}]))
+        labs = alertev.alert_labels(json.dumps([{"labels": {"alertname": "KumaMonitorDown", "monitor": "GameSRV - CS1.6", "severity": "warning", "junk": "x"}}]))
         self.assertEqual(labs, [{"alertname": "KumaMonitorDown", "severity": "warning", "monitor": "GameSRV - CS1.6"}])
         topo = topology.Topology({"assets": [{"id": "nihil", "kind": "device", "aliases": ["GameSRV"]}]})
-        saved = aiops.TOPOLOGY
-        aiops.TOPOLOGY = topo
+        saved = core.TOPOLOGY
+        core.TOPOLOGY = topo
         try:
             st = {"pending": [], "recent_alert_keys": {}, "incident_times": [], "alert_items": []}
-            aiops.queue_alert(st, aiops.utcnow(), "KumaMonitorDown|", "[FIRING] KumaMonitorDown x1", labs)
+            aiops.queue_alert(st, core.utcnow(), "KumaMonitorDown|", "[FIRING] KumaMonitorDown x1", labs)
         finally:
-            aiops.TOPOLOGY = saved
+            core.TOPOLOGY = saved
         self.assertEqual(st["alert_items"][0]["cis"], ["nihil"])
 
 
 class FlappingTests(IsolatedTestCase):
     def setUp(self):
-        self.saved = dict(aiops.CFG)
-        aiops.CFG.update({"FLAP_COUNT": 4, "FLAP_WINDOW_H": 6, "FLAP_COOLDOWN_MIN": 180})
+        self.saved = dict(core.CFG)
+        core.CFG.update({"FLAP_COUNT": 4, "FLAP_WINDOW_H": 6, "FLAP_COOLDOWN_MIN": 180})
 
     def tearDown(self):
-        aiops.CFG.clear()
-        aiops.CFG.update(self.saved)
+        core.CFG.clear()
+        core.CFG.update(self.saved)
 
     def test_firings_are_counted_in_the_window_and_old_ones_expire(self):
         st = {}
-        self.assertEqual([aiops.note_firing(st, "A|") for _ in range(3)], [1, 2, 3])
+        self.assertEqual([alertev.note_firing(st, "A|") for _ in range(3)], [1, 2, 3])
         st["alert_history"]["A|"] = [time.time() - 7 * 3600] + st["alert_history"]["A|"]
-        self.assertEqual(aiops.note_firing(st, "A|"), 4)                       # the 7-hour-old one does not count
+        self.assertEqual(alertev.note_firing(st, "A|"), 4)                       # the 7-hour-old one does not count
         st["alert_history"]["OLD|"] = [time.time() - 9 * 3600]
-        aiops.note_firing(st, "B|")
+        alertev.note_firing(st, "B|")
         self.assertNotIn("OLD|", st["alert_history"])                           # stale keys are dropped
 
     def test_decision_rules(self):
         lab = [{"alertname": "KumaMonitorDown", "severity": "warning"}]
-        self.assertEqual(aiops.flap_decision(3, lab, 99999), (False, ""))                                   # below the count
-        sup, note = aiops.flap_decision(5, lab, 60)
+        self.assertEqual(alertev.flap_decision(3, lab, 99999), (False, ""))                                   # below the count
+        sup, note = alertev.flap_decision(5, lab, 60)
         self.assertTrue(sup)
         self.assertIn("flapping: this alert fired 5 times", note)
-        self.assertEqual(aiops.flap_decision(5, lab, 4 * 3600)[0], False)                                   # cooldown over: analyse again (with a note)
-        self.assertIn("flapping", aiops.flap_decision(5, lab, 4 * 3600)[1])
+        self.assertEqual(alertev.flap_decision(5, lab, 4 * 3600)[0], False)                                   # cooldown over: analyse again (with a note)
+        self.assertIn("flapping", alertev.flap_decision(5, lab, 4 * 3600)[1])
         crit = [{"alertname": "X", "severity": "critical"}]
-        self.assertEqual(aiops.flap_decision(9, crit, 60)[0], False)                                        # critical is never skipped
-        aiops.CFG["FLAP_COUNT"] = 0
-        self.assertEqual(aiops.flap_decision(99, lab, 1), (False, ""))                                      # off
+        self.assertEqual(alertev.flap_decision(9, crit, 60)[0], False)                                        # critical is never skipped
+        core.CFG["FLAP_COUNT"] = 0
+        self.assertEqual(alertev.flap_decision(99, lab, 1), (False, ""))                                      # off
 
     def test_poll_incidents_skips_a_flapping_alert_but_keeps_the_first_and_critical_ones(self):
-        saved = (aiops.vl_query, aiops.vl_insert)
+        saved = (vlogs.vl_query, vlogs.vl_insert)
         events = []
-        aiops.vl_insert = lambda ev, timeout=None: events.extend(ev)
+        vlogs.vl_insert = lambda ev, timeout=None: events.extend(ev)
         now = aiops.dt.datetime(2026, 11, 16, 12, 0, tzinfo=aiops.dt.timezone.utc)
         lab = json.dumps([{"labels": {"alertname": "KumaMonitorDown", "severity": "warning"}}])
         state = {"pending": [], "last_alert_ts": "2026-11-16T11:00:00.000000Z", "recent_alert_keys": {}, "incident_times": [], "alert_items": []}
         try:
             for i in range(6):   # the monitor goes down six times in a few minutes
                 row = {"_time": f"2026-11-16T11:{10 + i}:00.5Z", "alertname": "KumaMonitorDown", "alert_root": "", "alert_count": "1", "alerts": lab, "_msg": "[FIRING] monitor"}
-                aiops.vl_query = lambda q, timeout=None, row=row: [row]
+                vlogs.vl_query = lambda q, timeout=None, row=row: [row]
                 state["last_alert_ts"] = "2026-11-16T11:00:00.000000Z"
                 aiops.poll_incidents(state, now)
                 if i == 3:   # simulate the 30-minute cooldown having passed after the 4th firing
                     state["recent_alert_keys"]["KumaMonitorDown|"] -= 1900
             made = len(state["pending"]) + len(state["alert_items"])
         finally:
-            aiops.vl_query, aiops.vl_insert = saved
+            vlogs.vl_query, vlogs.vl_insert = saved
         self.assertEqual(made, 1)                                               # only the first firing became an incident (cooldown hides the rest)
         self.assertEqual(state["alert_history"]["KumaMonitorDown|"][-1] > 0, True)
         self.assertEqual(len(state["alert_history"]["KumaMonitorDown|"]), 6)    # ... but all six were counted

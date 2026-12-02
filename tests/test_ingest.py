@@ -13,7 +13,8 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 os.environ["KNOWN_FILE"] = os.path.join(HERE, "fixtures", "known.json")
 
-import aiops  # noqa: E402
+import core  # noqa: E402
+import alertev  # noqa: E402
 import ingest  # noqa: E402
 import console  # noqa: E402
 import runtime  # noqa: E402
@@ -70,18 +71,18 @@ class IngestTests(IsolatedTestCase):
         self.assertEqual((ev["level"], ev["ident"], bad), ("error", "x", "???"))
 
     def test_flap_decision_uses_normalised_severity(self):
-        old = aiops.CFG.copy()
+        old = core.CFG.copy()
         try:
-            aiops.CFG.update({"FLAP_COUNT": 3, "FLAP_WINDOW_H": 6, "FLAP_COOLDOWN_MIN": 180})
-            skip, _ = aiops.flap_decision(3, [{"monitor": "dynatrace", "severity": "AVAILABILITY"}], 60)
+            core.CFG.update({"FLAP_COUNT": 3, "FLAP_WINDOW_H": 6, "FLAP_COOLDOWN_MIN": 180})
+            skip, _ = alertev.flap_decision(3, [{"monitor": "dynatrace", "severity": "AVAILABILITY"}], 60)
             self.assertFalse(skip)                                                      # a vendor-kritikus sem hagyhato ki
-            skip, _ = aiops.flap_decision(3, [{"monitor": "dynatrace", "severity": "PERFORMANCE"}], 60)
+            skip, _ = alertev.flap_decision(3, [{"monitor": "dynatrace", "severity": "PERFORMANCE"}], 60)
             self.assertTrue(skip)
-            skip, _ = aiops.flap_decision(3, [{"severity": "critical"}], 60)
+            skip, _ = alertev.flap_decision(3, [{"severity": "critical"}], 60)
             self.assertFalse(skip)
         finally:
-            aiops.CFG.clear()
-            aiops.CFG.update(old)
+            core.CFG.clear()
+            core.CFG.update(old)
 
     def test_runtime_validates_ingest_key(self):
         self.assertIn("ingest", runtime.KEYS)

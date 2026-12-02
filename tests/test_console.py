@@ -16,6 +16,10 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 from fastapi.testclient import TestClient  # noqa: E402
 
 import aiops  # noqa: E402
+import knownrules  # noqa: E402
+import core  # noqa: E402
+import prefilter  # noqa: E402
+import vlogs  # noqa: E402
 import console  # noqa: E402
 import runtime  # noqa: E402
 import settings  # noqa: E402
@@ -27,7 +31,7 @@ with open(os.environ["KNOWN_FILE"], encoding="utf-8") as _f:
 
 def reset_cfg():
     settings.apply({})
-    aiops.CFG["HA_WEBHOOK_URL"] = ""
+    core.CFG["HA_WEBHOOK_URL"] = ""
     while not aiops.COMMANDS.empty():
         aiops.COMMANDS.get_nowait()
 
@@ -105,11 +109,11 @@ class StoreTests(IsolatedTestCase):
 
 class ValidationTests(IsolatedTestCase):
     def test_known_ok_and_fixture_ok(self):
-        self.assertEqual(aiops.validate_known(FIXTURE), [])
-        self.assertEqual(aiops.validate_known({}), [])
+        self.assertEqual(knownrules.validate_known(FIXTURE), [])
+        self.assertEqual(knownrules.validate_known({}), [])
 
     def test_known_errors(self):
-        errs = aiops.validate_known({"noise": ["ok", "(unclosed"], "known_issues": [
+        errs = knownrules.validate_known({"noise": ["ok", "(unclosed"], "known_issues": [
             {"id": "a", "note": "n", "match": "x"}, {"id": "a", "note": "n", "match": "y"},
             {"id": "", "note": "n", "match": "y"}, {"id": "b", "match": "z"}, {"id": "c", "note": "n", "match": "["}],
             "bogus": 1, "context": "not a list"})
@@ -117,8 +121,8 @@ class ValidationTests(IsolatedTestCase):
         for needle in ("noise[1]: invalid regex", "duplicate id 'a'", "'id' is required", "'note' is required",
                        "known_issues[4].match: invalid regex", "bogus: unknown top-level key", "context: must be a list"):
             self.assertIn(needle, text)
-        self.assertEqual(aiops.validate_known({"_comment": "free text allowed"}), [])
-        self.assertTrue(aiops.validate_known([1]))
+        self.assertEqual(knownrules.validate_known({"_comment": "free text allowed"}), [])
+        self.assertTrue(knownrules.validate_known([1]))
 
     def test_settings_validate(self):
         clean, errs = settings.validate({"NUM_CTX": "4096", "DIGEST_UTC": "07:15", "NOTIFY_MIN_SEVERITY": "high",
@@ -134,13 +138,13 @@ class ValidationTests(IsolatedTestCase):
     def test_settings_apply_and_restore(self):
         try:
             settings.apply({"NUM_CTX": 4096, "OLLAMA_URLS": ["http://z:1"]})
-            self.assertEqual(aiops.CFG["NUM_CTX"], 4096)
-            self.assertEqual(aiops.CFG["OLLAMA_URLS"], ["http://z:1"])
+            self.assertEqual(core.CFG["NUM_CTX"], 4096)
+            self.assertEqual(core.CFG["OLLAMA_URLS"], ["http://z:1"])
             settings.apply({})  # a felulirasok torlese = vissza a kornyezeti alapertekekre
-            self.assertEqual(aiops.CFG["NUM_CTX"], aiops.ENV_CFG["NUM_CTX"])
-            self.assertEqual(aiops.CFG["OLLAMA_URLS"], aiops.ENV_CFG["OLLAMA_URLS"])
-            aiops.CFG["OLLAMA_URLS"].append("x")  # a masolat nem szennyezi az alapertekeket
-            self.assertNotIn("x", aiops.ENV_CFG["OLLAMA_URLS"])
+            self.assertEqual(core.CFG["NUM_CTX"], core.ENV_CFG["NUM_CTX"])
+            self.assertEqual(core.CFG["OLLAMA_URLS"], core.ENV_CFG["OLLAMA_URLS"])
+            core.CFG["OLLAMA_URLS"].append("x")  # a masolat nem szennyezi az alapertekeket
+            self.assertNotIn("x", core.ENV_CFG["OLLAMA_URLS"])
         finally:
             reset_cfg()
 
@@ -172,15 +176,15 @@ class RuntimeTests(IsolatedTestCase):
         cur = rt.store.current("known")
         self.assertEqual(cur["author"], "seed:file")
         self.assertEqual(cur["content"], FIXTURE)
-        old = aiops.CFG["KNOWN_FILE"]
+        old = core.CFG["KNOWN_FILE"]
         try:
-            aiops.CFG["KNOWN_FILE"] = "/nonexistent/known.json"
+            core.CFG["KNOWN_FILE"] = "/nonexistent/known.json"
             rt2 = runtime.Runtime(Store())
             rt2.bootstrap()
             self.assertEqual(rt2.store.current("known")["author"], "seed:default")
-            self.assertEqual(aiops.validate_known(rt2.store.current("known")["content"]), [])
+            self.assertEqual(knownrules.validate_known(rt2.store.current("known")["content"]), [])
         finally:
-            aiops.CFG["KNOWN_FILE"] = old
+            core.CFG["KNOWN_FILE"] = old
 
     def test_bootstrap_is_idempotent(self):
         rt = runtime.Runtime(Store())
@@ -203,10 +207,10 @@ class RuntimeTests(IsolatedTestCase):
         self.assertEqual(k2.classify_row("homesrv | frobnicate | boom")[0], "noise")
         rt.store.put("settings", {"NOTIFY_MIN_SEVERITY": "critical"}, "admin")
         rt.get_known()
-        self.assertEqual(aiops.CFG["NOTIFY_MIN_SEVERITY"], "critical")
+        self.assertEqual(core.CFG["NOTIFY_MIN_SEVERITY"], "critical")
         rt.store.put("settings", {}, "admin")  # felulirasok torlese
         rt.get_known()
-        self.assertEqual(aiops.CFG["NOTIFY_MIN_SEVERITY"], aiops.ENV_CFG["NOTIFY_MIN_SEVERITY"])
+        self.assertEqual(core.CFG["NOTIFY_MIN_SEVERITY"], core.ENV_CFG["NOTIFY_MIN_SEVERITY"])
 
 
 class AnalyzeTests(IsolatedTestCase):
@@ -218,8 +222,8 @@ class AnalyzeTests(IsolatedTestCase):
     }
 
     def test_counts_per_rule(self):
-        k = aiops.Known(data=FIXTURE)
-        r = aiops.analyze_known(k, self.RAW)
+        k = knownrules.Known(data=FIXTURE)
+        r = prefilter.analyze_known(k, self.RAW)
         self.assertEqual(r["rows"], 4)
         self.assertEqual(r["noise_patterns"], 1)
         self.assertEqual(r["noise_lines"], 50)
@@ -234,7 +238,7 @@ class AnalyzeTests(IsolatedTestCase):
     def test_candidate_rule_changes_outcome(self):
         doc = copy.deepcopy(FIXTURE)
         doc["noise"].append(r"\| frobnicate \|")
-        r = aiops.analyze_known(aiops.Known(data=doc), self.RAW)
+        r = prefilter.analyze_known(knownrules.Known(data=doc), self.RAW)
         self.assertEqual(r["kept_patterns"], 1)
         self.assertEqual(r["noise_lines"], 70)
 
@@ -248,33 +252,33 @@ class SnoozeTests(IsolatedTestCase):
         return d
 
     def fmt(self, hours):
-        return aiops.iso(aiops.utcnow().replace(tzinfo=None) + aiops.dt.timedelta(hours=hours))
+        return core.iso(core.utcnow().replace(tzinfo=None) + aiops.dt.timedelta(hours=hours))
 
     def test_active_snooze_acts_as_noise_and_expires(self):
-        k = aiops.Known(data=self.doc(self.fmt(2)))
+        k = knownrules.Known(data=self.doc(self.fmt(2)))
         self.assertEqual(k.classify_idx(self.LINE)[0], "snooze")
         self.assertEqual(k.classify_row(self.LINE), ("noise", None))
-        later = aiops.utcnow().replace(tzinfo=None) + aiops.dt.timedelta(hours=3)
+        later = core.utcnow().replace(tzinfo=None) + aiops.dt.timedelta(hours=3)
         self.assertEqual(k.classify_idx(self.LINE, now=later)[0], "keep")  # lejart: ugyanaz a Known-peldany mar nem nemit
 
     def test_expired_snooze_does_not_match(self):
-        k = aiops.Known(data=self.doc("2020-01-01T00:00:00Z"))
+        k = knownrules.Known(data=self.doc("2020-01-01T00:00:00Z"))
         self.assertEqual(k.classify_idx(self.LINE)[0], "keep")
 
     def test_validation(self):
-        self.assertEqual(aiops.validate_known(self.doc(self.fmt(1))), [])
-        self.assertEqual(aiops.validate_known(self.doc("2020-01-01T00:00:00Z")), [])  # a lejart marad ervenyes
+        self.assertEqual(knownrules.validate_known(self.doc(self.fmt(1))), [])
+        self.assertEqual(knownrules.validate_known(self.doc("2020-01-01T00:00:00Z")), [])  # a lejart marad ervenyes
         for bad in (self.doc("tomorrow"), self.doc(self.fmt(1), rx="("), self.doc(self.fmt(1), rx="")):
-            self.assertTrue(aiops.validate_known(bad))
+            self.assertTrue(knownrules.validate_known(bad))
         dup = self.doc(self.fmt(1))
         dup["snoozes"].append(dict(dup["snoozes"][0]))
-        self.assertTrue(any("duplicate" in e for e in aiops.validate_known(dup)))
+        self.assertTrue(any("duplicate" in e for e in knownrules.validate_known(dup)))
 
     def test_patch_add_remove_prune(self):
         d = runtime.apply_known_patch(FIXTURE, {"add_snoozes": [{"regex": "x", "hours": 2, "note": "n"}]})
         self.assertEqual(len(d["snoozes"]), 1)
         sid = d["snoozes"][0]["id"]
-        self.assertEqual(aiops.validate_known(d), [])
+        self.assertEqual(knownrules.validate_known(d), [])
         d2 = runtime.apply_known_patch(d, {"remove_snooze_ids": [sid]})
         self.assertNotIn("snoozes", d2)
         with self.assertRaises(runtime.DocError):
@@ -291,7 +295,7 @@ class SnoozeTests(IsolatedTestCase):
                 runtime.apply_known_patch(FIXTURE, {"add_snoozes": [bad]})
 
     def test_analyze_counts_snoozed_separately(self):
-        r = aiops.analyze_known(aiops.Known(data=self.doc(self.fmt(1))), AnalyzeTests.RAW)
+        r = prefilter.analyze_known(knownrules.Known(data=self.doc(self.fmt(1))), AnalyzeTests.RAW)
         self.assertEqual((r["snoozed_patterns"], r["snoozed_lines"]), (1, 20))
         self.assertEqual(r["kept_patterns"], 1)
         self.assertEqual(r["noise_lines"], 50)
@@ -306,11 +310,11 @@ class ApiTests(IsolatedTestCase):
         self.rt = runtime.Runtime(Store())
         self.rt.bootstrap()
         self.c = TestClient(console.create_app(self.rt, tokens=dict(self.TOK)))
-        self._collect = aiops.collect
-        aiops.collect = lambda t_from, t_to: copy.deepcopy(AnalyzeTests.RAW) | {"c": [], "e": []}
+        self._collect = prefilter.collect
+        prefilter.collect = lambda t_from, t_to: copy.deepcopy(AnalyzeTests.RAW) | {"c": [], "e": []}
 
     def tearDown(self):
-        aiops.collect = self._collect
+        prefilter.collect = self._collect
         reset_cfg()
 
     def test_auth(self):
@@ -371,15 +375,15 @@ class ApiTests(IsolatedTestCase):
         self.assertEqual((r.headers.get("cache-control"), r.headers.get("x-content-type-options")), ("no-store", "nosniff"))
 
     def test_victorialogs_errors_do_not_leak_the_internal_address(self):
-        orig = aiops.log_volume
+        orig = vlogs.log_volume
 
         def boom(*a, **k):
             raise OSError("connect to 10.1.2.3:9428 refused")
-        aiops.log_volume = boom
+        vlogs.log_volume = boom
         try:
             r = self.c.get("/api/v1/stats/volume?hours=6", headers=self.R)
         finally:
-            aiops.log_volume = orig
+            vlogs.log_volume = orig
         self.assertEqual(r.status_code, 502)
         self.assertNotIn("10.1.2.3", r.text)
 
@@ -408,19 +412,19 @@ class ApiTests(IsolatedTestCase):
     def test_novelty_settings_are_editable(self):
         r = self.c.put("/api/v1/config/settings", headers=self.A, json={"content": {"NOVELTY_MODE": "off", "NOVELTY_SPIKE_FACTOR": 50}})
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual((aiops.CFG["NOVELTY_MODE"], aiops.CFG["NOVELTY_SPIKE_FACTOR"]), ("off", 50))
+        self.assertEqual((core.CFG["NOVELTY_MODE"], core.CFG["NOVELTY_SPIKE_FACTOR"]), ("off", 50))
         bad = self.c.put("/api/v1/config/settings", headers=self.A, json={"content": {"NOVELTY_MODE": "alert"}})
         self.assertEqual(bad.status_code, 422)
 
     def test_stats_endpoints(self):
         self.assertEqual(self.c.get("/api/v1/stats/volume").status_code, 401)
         calls = []
-        orig_stats, orig_q = aiops.vl_stats_range, aiops.vl_query
-        base = int(aiops.utcnow().timestamp()) // 3600 * 3600
-        aiops.vl_stats_range = lambda q, a, b, step, timeout=None: (calls.append((q, step)) or
+        orig_stats, orig_q = vlogs.vl_stats_range, vlogs.vl_query
+        base = int(core.utcnow().timestamp()) // 3600 * 3600
+        vlogs.vl_stats_range = lambda q, a, b, step, timeout=None: (calls.append((q, step)) or
                                                                        [{"metric": {"pipeline": "docker"}, "values": [[base, "42"]]}])
         stats = {"hours": 24, "window_lines": 1000, "candidate_lines": 50, "noise_lines": 20, "kept_patterns": 3}
-        aiops.vl_query = lambda q, timeout=None: (calls.append((q, None)) or [
+        vlogs.vl_query = lambda q, timeout=None: (calls.append((q, None)) or [
             {"_time": "2026-11-15T06:30:00Z", "kind": "digest", "window": "x..y", "model": "m", "issue_count": "2", "max_severity": "high",
              "all_clear": "false", "dropped_known": "1", "secs": "12.5", "prompt_tokens": "900", "stats": json.dumps(stats)},
             {"_time": "2026-11-14T06:30:00Z", "kind": "digest", "issue_count": "0", "secs": "9", "stats": ""}])
@@ -442,17 +446,17 @@ class ApiTests(IsolatedTestCase):
             self.assertIn("kind:digest", [c[0] for c in calls if c[1] is None][-1])
             self.assertEqual(self.c.get("/api/v1/stats/runs?kind=bogus", headers=self.R).status_code, 422)
         finally:
-            aiops.vl_stats_range, aiops.vl_query = orig_stats, orig_q
+            vlogs.vl_stats_range, vlogs.vl_query = orig_stats, orig_q
 
     def test_stats_vl_error_is_502(self):
-        orig = aiops.vl_query
+        orig = vlogs.vl_query
         def boom(q, timeout=None):
             raise OSError("down")
-        aiops.vl_query = boom
+        vlogs.vl_query = boom
         try:
             self.assertEqual(self.c.get("/api/v1/stats/runs", headers=self.R).status_code, 502)
         finally:
-            aiops.vl_query = orig
+            vlogs.vl_query = orig
 
     def test_snooze_endpoints(self):
         body = {"regex": r"\| frobnicate \|", "hours": 2, "note": "noisy upgrade"}
@@ -554,7 +558,7 @@ class ApiTests(IsolatedTestCase):
         self.assertNotIn("HA_WEBHOOK_URL", [s["key"] for s in g["spec"]])  # titok: nem szerkesztheto
         r = self.c.put("/api/v1/config/settings", json={"content": {"NOTIFY_MIN_SEVERITY": "high", "DIGEST_UTC": "07:00"}}, headers=self.A)
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(aiops.CFG["NOTIFY_MIN_SEVERITY"], "high")
+        self.assertEqual(core.CFG["NOTIFY_MIN_SEVERITY"], "high")
         self.assertEqual(self.c.get("/api/v1/status", headers=self.R).json()["settings"]["DIGEST_UTC"], "07:00")
         self.assertEqual(self.c.put("/api/v1/config/settings", json={"content": {"HA_WEBHOOK_URL": "http://x"}}, headers=self.A).status_code, 422)
 
@@ -619,7 +623,7 @@ class ApiTests(IsolatedTestCase):
 
         def boom(a, b):
             raise OSError("VL down")
-        aiops.collect = boom
+        prefilter.collect = boom
         self.rt._raw.clear()
         self.assertEqual(self.c.post("/api/v1/test/known", json={"hours": 24}, headers=self.R).status_code, 502)
 
@@ -629,7 +633,7 @@ class ApiTests(IsolatedTestCase):
         self.assertEqual(aiops.COMMANDS.get_nowait(), {"cmd": "digest", "hours": 6})
         self.assertEqual(self.c.post("/api/v1/jobs/digest", json={"hours": 999}, headers=self.A).status_code, 422)
         self.assertEqual(self.c.post("/api/v1/jobs/notify-test", headers=self.A).status_code, 409)  # nincs webhook
-        aiops.CFG["HA_WEBHOOK_URL"] = "http://ha.invalid/api/webhook/x"
+        core.CFG["HA_WEBHOOK_URL"] = "http://ha.invalid/api/webhook/x"
         self.assertEqual(self.c.post("/api/v1/jobs/notify-test", headers=self.A).status_code, 200)
         self.assertEqual(aiops.COMMANDS.get_nowait(), {"cmd": "notify-test"})
 

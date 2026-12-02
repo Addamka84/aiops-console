@@ -10,8 +10,12 @@ import os
 import threading
 import time
 import uuid
+from typing import Any
 
 import aiops
+import knownrules
+import prefilter
+import core
 import ingest
 import rules
 import rulesync
@@ -35,7 +39,7 @@ class DocError(Exception):
 def validate_doc(key, content):
     """-> tisztitott dokumentum; DocError ha ervenytelen."""
     if key == "known":
-        errs = aiops.validate_known(content)
+        errs = knownrules.validate_known(content)
         if errs:
             raise DocError(errs)
         return content
@@ -62,7 +66,7 @@ def validate_doc(key, content):
             raise DocError(errs)
         return content
     if key == "maintenance":
-        errs = maintenance.validate(content, aiops.TOPOLOGY)
+        errs = maintenance.validate(content, core.TOPOLOGY)
         if errs:
             raise DocError(errs)
         return content
@@ -87,23 +91,23 @@ def _new_snooze(s, now, errs):
         return None
     if s.get("hours") is not None:
         h = s["hours"]
-        if isinstance(h, bool) or not isinstance(h, (int, float)) or not 0 < h <= aiops.SNOOZE_MAX_HOURS:
-            errs.append(f"add_snoozes: 'hours' must be a number between 0 and {aiops.SNOOZE_MAX_HOURS} (90 days)")
+        if isinstance(h, bool) or not isinstance(h, (int, float)) or not 0 < h <= knownrules.SNOOZE_MAX_HOURS:
+            errs.append(f"add_snoozes: 'hours' must be a number between 0 and {knownrules.SNOOZE_MAX_HOURS} (90 days)")
             return None
         until = now + aiops.dt.timedelta(hours=h)
     else:
-        until = aiops.parse_until(s["until"])
+        until = knownrules.parse_until(s["until"])
         if until is None:
             errs.append("add_snoozes: 'until' must be a UTC time like 2026-01-31T12:00:00Z")
             return None
         if until <= now:
             errs.append("add_snoozes: 'until' is in the past")
             return None
-        if until > now + aiops.dt.timedelta(hours=aiops.SNOOZE_MAX_HOURS):
+        if until > now + aiops.dt.timedelta(hours=knownrules.SNOOZE_MAX_HOURS):
             errs.append("add_snoozes: a snooze is limited to 90 days; use a noise rule for permanent muting")
             return None
     out = {"id": s.get("id") or "sn-" + uuid.uuid4().hex[:8], "regex": s.get("regex"),
-           "until": aiops.iso(until.replace(microsecond=0))}
+           "until": core.iso(until.replace(microsecond=0))}
     if s.get("note"):
         out["note"] = str(s["note"])[:300]
     return out
@@ -140,7 +144,7 @@ def apply_known_patch(doc, patch):
     if "set_context" in patch:
         d["context"] = patch["set_context"]
     if any(k in patch for k in ("add_snoozes", "remove_snooze_ids", "prune_expired_snoozes")):
-        now = aiops.utcnow().replace(tzinfo=None)
+        now = core.utcnow().replace(tzinfo=None)
         sn = d.setdefault("snoozes", [])
         sids = [s.get("id") for s in sn if isinstance(s, dict)]
         for sid in patch.get("remove_snooze_ids", []):
@@ -149,7 +153,7 @@ def apply_known_patch(doc, patch):
             else:
                 sn[:] = [s for s in sn if s.get("id") != sid]
         if patch.get("prune_expired_snoozes"):
-            sn[:] = [s for s in sn if (aiops.parse_until(s.get("until")) or now) > now]
+            sn[:] = [s for s in sn if (knownrules.parse_until(s.get("until")) or now) > now]
         for s in patch.get("add_snoozes", []):
             new = _new_snooze(s, now, errs)
             if new is None:
@@ -169,7 +173,7 @@ class Runtime:
     def __init__(self, store):
         self.store = store
         self._lock = threading.Lock()
-        self._known = None
+        self._known: Any = None
         self._known_rev = -1
         self._settings_rev = -1
         self._topo_rev = -1
@@ -182,22 +186,22 @@ class Runtime:
     def bootstrap(self):
         if self.store.revision_id("known") == 0:
             doc, author = None, "seed:default"
-            path = aiops.CFG.get("KNOWN_FILE")
+            path = core.CFG.get("KNOWN_FILE")
             if path and os.path.exists(path):
                 try:
                     with open(path, encoding="utf-8") as f:
                         cand = json.load(f)
-                    if not aiops.validate_known(cand):
+                    if not knownrules.validate_known(cand):
                         doc, author = cand, "seed:file"
                     else:
-                        aiops.log(f"KNOWN_FILE ({path}) is invalid: the built-in default is used", event="config.known_file.invalid", level="warning")
+                        core.log(f"KNOWN_FILE ({path}) is invalid: the built-in default is used", event="config.known_file.invalid", level="warning")
                 except (OSError, ValueError) as e:
-                    aiops.log(f"KNOWN_FILE cannot be read: {e}", event="config.known_file.unreadable", level="warning")
+                    core.log(f"KNOWN_FILE cannot be read: {e}", event="config.known_file.unreadable", level="warning")
             if doc is None:
                 with open(DEFAULTS_FILE, encoding="utf-8") as f:
                     doc = json.load(f)
             self.store.put("known", doc, author, "initial configuration")
-            aiops.log(f"known config loaded ({author})", event="config.known.loaded")
+            core.log(f"known config loaded ({author})", event="config.known.loaded")
         self.sync()
 
     # ---- a konfig valtozasanak felvetele
@@ -213,14 +217,14 @@ class Runtime:
             tid = self.store.revision_id("topology")
             if tid != self._topo_rev:
                 cur = self.store.current("topology")
-                aiops.TOPOLOGY = topology.Topology(cur["content"] if cur else {})
+                core.TOPOLOGY = topology.Topology(cur["content"] if cur else {})
                 self._topo_rev = tid
             rid = self.store.revision_id("rules")
             if rid != self._rules_rev or settings_changed:
                 self._rules_rev = rid
                 cur = self.store.current("rules")
-                # a riasztasok bizonyiteka es sulyossagi plafonja a szabalybol jon (aiops.rule_of); alertname -> szabaly
-                aiops.RULES = {r["id"]: rules.full(r) for r in ((cur["content"] or {}).get("rules", []) if cur else []) if isinstance(r, dict) and r.get("id")}
+                # a riasztasok bizonyiteka es sulyossagi plafonja a szabalybol jon (alertev.rule_of); alertname -> szabaly
+                core.RULES = {r["id"]: rules.full(r) for r in ((cur["content"] or {}).get("rules", []) if cur else []) if isinstance(r, dict) and r.get("id")}
                 rulesync.kick(self.store)      # kikapcsolt kiadasnal csak az allapotot frissiti ('off'); hatterszalban fut
             iid = self.store.revision_id("ingest")
             if iid != self._ing_rev:
@@ -235,7 +239,7 @@ class Runtime:
             kid = self.store.revision_id("known")
             if kid != self._known_rev:
                 cur = self.store.current("known")
-                self._known = aiops.Known(data=cur["content"])
+                self._known = knownrules.Known(data=cur["content"])
                 self._known_rev = kid
                 self._cover_findings()
 
@@ -248,9 +252,9 @@ class Runtime:
             ids = [r["id"] for r in rows if self._known.classify_idx(f"{r['host']} | {r['ident']} | {r['tmpl']}")[0] == "noise"]
             if ids:
                 n = self.store.nov_dismiss_ids(ids, "system", f"{len(ids)} open finding(s) now covered by a noise rule")
-                aiops.log(f"novelty: {n} open finding(s) closed (already covered by noise rules)", event="novelty.autoclose", closed=n)
+                core.log(f"novelty: {n} open finding(s) closed (already covered by noise rules)", event="novelty.autoclose", closed=n)
         except Exception as e:  # noqa: BLE001
-            aiops.log(f"novelty: closing covered findings failed: {type(e).__name__}: {e}", event="novelty.autoclose.failed", level="warning", error=type(e).__name__)
+            core.log(f"novelty: closing covered findings failed: {type(e).__name__}: {e}", event="novelty.autoclose.failed", level="warning", error=type(e).__name__)
 
     def get_known(self):
         self.sync()
@@ -266,7 +270,7 @@ class Runtime:
         hit = self._raw.get(hours)
         if hit and time.monotonic() - hit[0] < 120:
             return hit[1]
-        now = aiops.utcnow()
-        raw = aiops.collect(now - aiops.dt.timedelta(hours=hours), now)
+        now = core.utcnow()
+        raw = prefilter.collect(now - aiops.dt.timedelta(hours=hours), now)
         self._raw[hours] = (time.monotonic(), raw)
         return raw

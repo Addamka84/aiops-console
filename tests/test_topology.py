@@ -11,6 +11,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("STATE_FILE", os.path.join(os.environ.get("TEMP", "/tmp"), "aiops-test-state.json"))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import aiops  # noqa: E402
+import knownrules  # noqa: E402
+import jobs  # noqa: E402
+import alertev  # noqa: E402
+import llm  # noqa: E402
+import prefilter  # noqa: E402
+import vlogs  # noqa: E402
+import core  # noqa: E402
 import console  # noqa: E402
 import runtime  # noqa: E402
 import topology  # noqa: E402
@@ -181,26 +188,26 @@ class CoverageTests(IsolatedTestCase):
 
 class InputTests(IsolatedTestCase):
     def setUp(self):
-        self.saved = aiops.TOPOLOGY
+        self.saved = core.TOPOLOGY
         self.raw = {"a": [], "b": [{"_HOSTNAME": "homenas2", "SYSLOG_IDENTIFIER": "kernel", "_msg": "nfs trouble", "hits": "3"}],
                     "c": [], "e": [], "d": [{"host": "homesrv3", "appname": "plex", "_msg": "Error: boom", "hits": "9"}]}
 
     def tearDown(self):
-        aiops.TOPOLOGY = self.saved
+        core.TOPOLOGY = self.saved
 
     def build(self, extra=None):
-        k = aiops.Known(data={"noise": [], "known_issues": [], "context": []})
+        k = knownrules.Known(data={"noise": [], "known_issues": [], "context": []})
         t0 = aiops.dt.datetime(2026, 11, 16, 6, 0, tzinfo=aiops.dt.timezone.utc)
-        return aiops.build_input(k, t0, t0 + aiops.dt.timedelta(hours=1), extra, raw=copy.deepcopy(self.raw))
+        return prefilter.build_input(k, t0, t0 + aiops.dt.timedelta(hours=1), extra, raw=copy.deepcopy(self.raw))
 
     def test_no_topology_no_section(self):
-        aiops.TOPOLOGY = None
+        core.TOPOLOGY = None
         self.assertNotIn("== Topology", self.build())
-        aiops.TOPOLOGY = topology.Topology({})
+        core.TOPOLOGY = topology.Topology({})
         self.assertNotIn("== Topology", self.build())
 
     def test_section_covers_hosts_and_containers_in_the_kept_lines(self):
-        aiops.TOPOLOGY = topology.Topology(DOC)
+        core.TOPOLOGY = topology.Topology(DOC)
         text = self.build()
         self.assertIn("== Topology", text)
         self.assertIn("homenas2 (host, 192.0.2.172)", text)
@@ -208,13 +215,13 @@ class InputTests(IsolatedTestCase):
         self.assertNotIn("adguard (container)", text)
 
     def test_the_alert_text_comes_first(self):
-        aiops.TOPOLOGY = topology.Topology(DOC)
+        core.TOPOLOGY = topology.Topology(DOC)
         text = self.build(["== ALERT that triggered this analysis:", "NFS server 192.0.2.172 not responding (homesrv)"])
         topo = text.split("== Topology")[1].split("== ALERT")[0]
         self.assertLess(topo.index("homenas2 (host"), topo.index("plex (container"))   # a riasztasban szereplo eszkoz elol van
 
     def test_prompt_rule_is_added_only_with_a_topology(self):
-        saved = (aiops.build_input, aiops.collect, aiops.review_stats, aiops.ollama_chat)
+        saved = (prefilter.build_input, prefilter.collect, alertev.review_stats, llm.ollama_chat)
         seen = []
 
         class Pool:
@@ -226,17 +233,17 @@ class InputTests(IsolatedTestCase):
 
         def spy(url, system, user):
             seen.append(system)
-            raise aiops.OllamaError("stop")
-        aiops.collect, aiops.review_stats, aiops.ollama_chat = lambda a, b: self.raw, lambda *a, **k: {}, spy
-        k = aiops.Known(data={"noise": [], "known_issues": [], "context": []})
+            raise llm.OllamaError("stop")
+        prefilter.collect, alertev.review_stats, llm.ollama_chat = lambda a, b: self.raw, lambda *a, **k: {}, spy
+        k = knownrules.Known(data={"noise": [], "known_issues": [], "context": []})
         job = {"kind": "digest", "window_from": "2026-11-16T00:00:00Z", "window_to": "2026-11-16T06:00:00Z"}
         try:
-            aiops.TOPOLOGY = None
-            aiops.run_job(job, k, Pool())
-            aiops.TOPOLOGY = topology.Topology(DOC)
-            aiops.run_job(job, k, Pool())
+            core.TOPOLOGY = None
+            jobs.run_job(job, k, Pool())
+            core.TOPOLOGY = topology.Topology(DOC)
+            jobs.run_job(job, k, Pool())
         finally:
-            aiops.build_input, aiops.collect, aiops.review_stats, aiops.ollama_chat = saved
+            prefilter.build_input, prefilter.collect, alertev.review_stats, llm.ollama_chat = saved
         self.assertNotIn("Topology", seen[0])
         self.assertIn("ONLY along a dependency path", seen[1])
 
@@ -246,13 +253,13 @@ class ApiTests(IsolatedTestCase):
     A = {"Authorization": "Bearer a-token"}
 
     def setUp(self):
-        self.saved = (aiops.TOPOLOGY, aiops.vl_query)
+        self.saved = (core.TOPOLOGY, vlogs.vl_query)
         self.rt = runtime.Runtime(Store())
         self.rt.bootstrap()
         self.c = TestClient(console.create_app(self.rt, tokens={"read": "r-token", "admin": "a-token"}))
 
     def tearDown(self):
-        aiops.TOPOLOGY, aiops.vl_query = self.saved
+        core.TOPOLOGY, vlogs.vl_query = self.saved
 
     def test_put_validates_and_hot_reloads(self):
         bad = self.c.put("/api/v1/config/topology", headers=self.A, json={"content": {"assets": [{"id": "x", "kind": "toaster"}]}})
@@ -260,8 +267,8 @@ class ApiTests(IsolatedTestCase):
         self.assertEqual(self.c.put("/api/v1/config/topology", headers=self.R, json={"content": DOC}).status_code, 403)
         ok = self.c.put("/api/v1/config/topology", headers=self.A, json={"content": DOC, "comment": "seed"})
         self.assertEqual(ok.status_code, 200, ok.text)
-        self.assertTrue(aiops.TOPOLOGY)                                  # a futo szolgaltatas azonnal latja
-        self.assertEqual(len(aiops.TOPOLOGY.assets), len(DOC["assets"]))
+        self.assertTrue(core.TOPOLOGY)                                  # a futo szolgaltatas azonnal latja
+        self.assertEqual(len(core.TOPOLOGY.assets), len(DOC["assets"]))
         self.assertEqual(self.c.get("/api/v1/config/topology", headers=self.R).json()["content"], DOC)
         self.assertEqual(self.c.get("/api/v1/status", headers=self.R).json()["config"]["topology_rev"], ok.json()["rev"])
 
@@ -269,12 +276,12 @@ class ApiTests(IsolatedTestCase):
         p = self.c.post("/api/v1/proposals", headers=self.R, json={"key": "topology", "comment": "add the lab", "content": DOC})
         self.assertEqual(p.status_code, 200, p.text)
         self.assertEqual(self.c.post(f"/api/v1/proposals/{p.json()['id']}/approve", headers=self.A).status_code, 200)
-        self.assertTrue(aiops.TOPOLOGY)
+        self.assertTrue(core.TOPOLOGY)
         rev1 = self.c.get("/api/v1/config/topology", headers=self.R).json()["id"]
         self.c.put("/api/v1/config/topology", headers=self.A, json={"content": {"assets": []}, "comment": "clear"})
-        self.assertFalse(aiops.TOPOLOGY)
+        self.assertFalse(core.TOPOLOGY)
         self.assertEqual(self.c.post(f"/api/v1/config/topology/rollback/{rev1}", headers=self.A).status_code, 200)
-        self.assertTrue(aiops.TOPOLOGY)
+        self.assertTrue(core.TOPOLOGY)
 
     def test_try_it_endpoint(self):
         self.c.put("/api/v1/config/topology", headers=self.A, json={"content": DOC, "comment": "seed"})
@@ -302,7 +309,7 @@ class ApiTests(IsolatedTestCase):
             if "_HOSTNAME:*" in q:
                 return [{"_HOSTNAME": "homesrv", "lines": "50"}]
             return [{"host": "homesrv3", "lines": "20"}]
-        aiops.vl_query = fake
+        vlogs.vl_query = fake
         r = self.c.get("/api/v1/topology/coverage", headers=self.R)
         self.assertEqual(r.status_code, 200, r.text)
         j = r.json()
@@ -317,7 +324,7 @@ class ApiTests(IsolatedTestCase):
     def test_coverage_vl_error_is_502(self):
         def boom(q, timeout=None):
             raise OSError("vl down")
-        aiops.vl_query = boom
+        vlogs.vl_query = boom
         self.assertEqual(self.c.get("/api/v1/topology/coverage?hours=24", headers=self.R).status_code, 502)
 
 

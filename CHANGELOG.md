@@ -4,6 +4,18 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.50] - 2026-12-02
+
+### `aiops.py` split into modules (no behaviour change)
+- **Why:** `src/aiops.py` had grown to 2750 lines with ten topics (config, log store client, noise rules, pre-filter, model endpoints, alert evidence, output guards, notification, job runner, main loop); a change was hard to review and the planned durable queue and stricter typing needed clear module boundaries.
+- **What changed:** nine new modules: `core` (config, shared state such as the topology and the rules, the log, time), `vlogs` (VictoriaLogs client), `knownrules` (noise rules and known issues), `prefilter` (pattern collection, filtering, model input, "why was this line left out"), `llm` (endpoint pool, Ollama/OpenAI calls, output schema), `alertev` (alert evidence), `guards` (deterministic checks on the model output), `notify` (Home Assistant notification), `jobs` (running a digest or incident, replay). `aiops.py` keeps the service: state, scheduling, alert queue and correlation, audit copy, heartbeat, main loop (476 lines). Every caller uses the new modules directly; nothing is re-exported through `aiops`. `core`, `vlogs`, `notify` and `guards` are fully typed (`disallow_untyped_defs`). Tests now run with the log store and model endpoints pointing at a port that refuses at once, so a call a test forgot to replace fails fast.
+- **Trade-off:** code that imported these names from `aiops` (scripts, forks) must import them from the new modules. Names that tests replace or the runtime rebinds (`core.TOPOLOGY`, `core.RULES`, `vlogs.vl_query`, `jobs.run_job`, …) must be used as module attributes, not imported with `from … import`, or a replacement does not reach them.
+
+### Type checking in CI (mypy)
+- **Why:** the code has almost no type hints, so a wrong type (a `None` where a dict is expected, a variable reused for another kind of value) only showed up at run time; the planned split of `aiops.py` needs a safety net beyond the tests.
+- **What changed:** `mypy.ini` (Python 3.13, `check_untyped_defs`: the bodies of unannotated functions are checked too) and a blocking `mypy` step in the CI quality job. The 94 findings were fixed without changing behaviour: annotations on empty containers and module state, renamed variables that were reused for other types, and explicit `None` handling in four places (the Supervisor now names an unknown task instead of failing on `None`, the settings patch accepts a missing body, `--once input` reconfigures stdout only when it can, the worker skips the endpoint status when it has no pool).
+- **Trade-off:** a type error now fails CI even when the tests pass. Missing third-party stubs are ignored (`ignore_missing_imports`). Stricter rules (`disallow_untyped_defs`) come module by module, starting with the split of `aiops.py`. The mypy version is pinned in the workflow, like ruff, so Dependabot does not bump it.
+
 ## [2.0.0-alpha.49] - 2026-12-01
 
 ### The detector engine is removed (phase-out, step 7)

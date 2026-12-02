@@ -12,8 +12,8 @@ import time
 
 STOP = threading.Event()
 _lock = threading.Lock()
-_threads = []
-_wakers = []   # a hurkok sajat ebreszto esemenyei (aiops.WAKE, supervisor.RUN_NOW): leallitaskor ezeket is jelezzuk
+_threads: list = []
+_wakers: list = []   # a hurkok sajat ebreszto esemenyei (aiops.WAKE, supervisor.RUN_NOW): leallitaskor ezeket is jelezzuk
 
 
 def stopping():

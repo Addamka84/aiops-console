@@ -13,6 +13,7 @@ import math
 import re
 import threading
 import time
+from typing import Any
 
 import lifecycle
 
@@ -37,7 +38,7 @@ class NB:
     """Binaris Naive Bayes; y=1: zaj. score() = a zaj naplo-esely-hanyadosa (log-odds)."""
 
     def fit(self, X, y):
-        self.c = {}
+        self.c: dict = {}
         self.n = [0, 0]
         for f, t in zip(X, y):
             self.n[t] += 1
@@ -97,7 +98,9 @@ def train(rows, known, must_keep=(), min_noise=MIN_NOISE, min_important=MIN_IMPO
         p = str(line).split(" | ", 2)
         if len(p) == 3:
             mk.append((p[1], feats(p[1], "err", p[2])))
-    held_imp, held_noise, mk_scores = [], [], []
+    held_imp: list[float] = []
+    held_noise: list[float] = []
+    mk_scores: list[float] = []
     for k in range(FOLDS):
         tr = [d for d in data if _fold(d[0]) != k]
         te = [d for d in data if _fold(d[0]) == k]
@@ -112,7 +115,7 @@ def train(rows, known, must_keep=(), min_noise=MIN_NOISE, min_important=MIN_IMPO
     risky = held_imp + mk_scores
     tau = max(risky) if risky else 0.0
     model = NB().fit([d[2] for d in data], [d[1] for d in data])
-    cut = sum(1 for s in held_noise if s > tau) / max(len(held_noise), 1)
+    cut = len([s for s in held_noise if s > tau]) / max(len(held_noise), 1)
     return {"ready": True, "model": model, "tau": tau, "n_noise": nn, "n_important": ni, "must_keep": len(mk),
             "cv_noise_cut": round(cut, 3), "cv_secs": round(time.perf_counter() - t0, 1), "trained_at": time.time(),
             "must_keep_norm": {_norm_line(x) for x in must_keep}}
@@ -122,7 +125,7 @@ class Advisor:
     """Hatterszalon tanul (a hivo nem var ra); ha nincs kesz modell, nincs pontszam (a lelet marad ugyanugy)."""
 
     def __init__(self):
-        self.store = None
+        self.store: Any = None
         self.m = None
         self.error = ""
         self._rev = None
@@ -135,8 +138,8 @@ class Advisor:
 
     @staticmethod
     def enabled():
-        import aiops
-        return aiops.CFG.get("NOISE_ADVISOR", "on") == "on"
+        import core
+        return core.CFG.get("NOISE_ADVISOR", "on") == "on"
 
     def _doc(self):
         cur = self.store.current("known") if self.store else None
@@ -161,13 +164,14 @@ class Advisor:
 
     def _train(self, rev):
         try:
-            import aiops
+            import knownrules
+            import core
             doc = self._doc()
-            known = aiops.Known(data=doc)
+            known = knownrules.Known(data=doc)
             rows = self.store.nov_training_rows(MAX_TRAIN)
             m = train(rows, known, doc.get("must_keep", []))
             self.m, self._rev, self.error = m, rev, ""
-            aiops.log("noise advisor: " + (f"ready (noise {m['n_noise']}, important {m['n_important']}, tau {m['tau']:.1f}, {m['cv_secs']} s)" if m.get("ready") else m["reason"]),
+            core.log("noise advisor: " + (f"ready (noise {m['n_noise']}, important {m['n_important']}, tau {m['tau']:.1f}, {m['cv_secs']} s)" if m.get("ready") else m["reason"]),
                   event="noise_advisor.trained" if m.get("ready") else "noise_advisor.not_ready")
         except Exception as e:  # noqa: BLE001 - a tanacsado hibaja nem allithatja meg a szolgaltatast
             self.error = f"{type(e).__name__}: {e}"[:200]

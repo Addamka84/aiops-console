@@ -17,7 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("STATE_FILE", os.path.join(os.environ.get("TEMP", "/tmp"), "aiops-test-state.json"))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-import aiops  # noqa: E402
+import core  # noqa: E402
+import vlogs  # noqa: E402
 import console  # noqa: E402
 import rules  # noqa: E402
 import rulesync  # noqa: E402
@@ -100,29 +101,29 @@ class SyncCase(IsolatedTestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.vm = FakeVmalert(self.dir)
-        self.saved = (dict(aiops.CFG), aiops.vl_query, rulesync.FAIL_FAST_S, rulesync.POLL_S)
-        aiops.CFG.update(VMALERT_URL=self.vm.url, RULES_DIR=self.dir, RULES_SYNC="on", RULES_SYNC_TIMEOUT_S=5)
+        self.saved = (dict(core.CFG), vlogs.vl_query, rulesync.FAIL_FAST_S, rulesync.POLL_S)
+        core.CFG.update(VMALERT_URL=self.vm.url, RULES_DIR=self.dir, RULES_SYNC="on", RULES_SYNC_TIMEOUT_S=5)
         rulesync.FAIL_FAST_S, rulesync.POLL_S = 0, 0.05
         self.queries = []
-        aiops.vl_query = lambda q, timeout=None, **kw: self.queries.append((q, kw)) or []
+        vlogs.vl_query = lambda q, timeout=None, **kw: self.queries.append((q, kw)) or []
         self.path = os.path.join(self.dir, rules.FILE_NAME)
 
     def tearDown(self):
-        aiops.CFG.clear()
-        aiops.CFG.update(self.saved[0])
-        aiops.vl_query, rulesync.FAIL_FAST_S, rulesync.POLL_S = self.saved[1:]
+        core.CFG.clear()
+        core.CFG.update(self.saved[0])
+        vlogs.vl_query, rulesync.FAIL_FAST_S, rulesync.POLL_S = self.saved[1:]
         self.vm.stop()
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
 class ApplyTests(SyncCase):
     def test_off_or_unconfigured_does_nothing(self):
-        aiops.CFG["RULES_SYNC"] = "off"
+        core.CFG["RULES_SYNC"] = "off"
         st = rulesync.apply({"rules": [rule()]}, 3)
         self.assertEqual(st["state"], "off")
         self.assertFalse(os.path.exists(self.path))
         self.assertEqual(self.vm.reloads, 0)
-        aiops.CFG.update(RULES_SYNC="on", RULES_DIR="")
+        core.CFG.update(RULES_SYNC="on", RULES_DIR="")
         self.assertEqual(rulesync.apply({"rules": [rule()]}, 3)["state"], "off")
 
     def test_apply_writes_reloads_and_verifies(self):
@@ -161,7 +162,7 @@ class ApplyTests(SyncCase):
     def test_victorialogs_rejection_stops_the_apply_before_any_write(self):
         def reject(q, timeout=None, **kw):
             raise urllib.error.HTTPError("http://vl", 400, "Bad Request", {}, None)
-        aiops.vl_query = reject
+        vlogs.vl_query = reject
         st = rulesync.apply({"rules": [rule()]}, 2)
         self.assertEqual(st["state"], "error")
         self.assertIn("rejected the expression", st["message"])
@@ -171,7 +172,7 @@ class ApplyTests(SyncCase):
     def test_victorialogs_down_stops_the_apply(self):
         def down(q, timeout=None, **kw):
             raise urllib.error.URLError("refused")
-        aiops.vl_query = down
+        vlogs.vl_query = down
         st = rulesync.apply({"rules": [rule()]}, 2)
         self.assertEqual(st["state"], "error")
         self.assertIn("not reachable", st["message"])
@@ -180,7 +181,7 @@ class ApplyTests(SyncCase):
     def test_slow_dry_run_is_an_error(self):              # alpha.30 (audit M3): egy percenkent futo, 20 mp-nel lassabb szabaly nem mehet ki
         def slow(q, timeout=None, **kw):
             raise TimeoutError("slow")
-        aiops.vl_query = slow
+        vlogs.vl_query = slow
         st = rulesync.apply({"rules": [rule()]}, 2)
         self.assertEqual(st["state"], "error")
         self.assertIn("dry run took over", st["message"])
@@ -195,7 +196,7 @@ class ApplyTests(SyncCase):
         self.assertTrue(all(q.endswith(f"| limit {rulesync.DRY_MAX_SERIES + 1}") and kw["max_bytes"] for q, kw in self.queries))
 
     def test_too_many_result_rows_is_an_alert_flood(self):
-        aiops.vl_query = lambda q, timeout=None, **kw: [{"hits": 1}] * (rulesync.DRY_MAX_SERIES + 1)
+        vlogs.vl_query = lambda q, timeout=None, **kw: [{"hits": 1}] * (rulesync.DRY_MAX_SERIES + 1)
         st = rulesync.apply({"rules": [rule()]}, 2)
         self.assertEqual(st["state"], "error")
         self.assertIn("alert flood", st["message"])
@@ -218,7 +219,7 @@ class ApplyTests(SyncCase):
         self.assertFalse(os.path.exists(self.path))
 
     def test_unwritable_folder_is_an_error(self):
-        aiops.CFG["RULES_DIR"] = os.path.join(self.dir, "missing")
+        core.CFG["RULES_DIR"] = os.path.join(self.dir, "missing")
         st = rulesync.apply({"rules": [rule()]}, 1)
         self.assertEqual(st["state"], "error")
         self.assertEqual(self.vm.reloads, 0)
@@ -227,7 +228,7 @@ class ApplyTests(SyncCase):
         rulesync.apply({"rules": [rule()]}, 1)
         before = open(self.path, encoding="utf-8").read()
         self.vm.stop()
-        aiops.CFG["RULES_SYNC_TIMEOUT_S"] = 5
+        core.CFG["RULES_SYNC_TIMEOUT_S"] = 5
         st = rulesync.apply({"rules": [rule(), rule(id="Other")]}, 2)
         self.assertEqual(st["state"], "error")
         self.assertEqual(open(self.path, encoding="utf-8").read(), before)
@@ -240,8 +241,8 @@ class KickAndApiTests(SyncCase):
 
     def setUp(self):
         super().setUp()
-        self.env_saved = aiops.ENV_CFG["RULES_SYNC"]
-        aiops.ENV_CFG["RULES_SYNC"] = "on"          # a Runtime.bootstrap a beallitasokat az env-alapertekekre allitja vissza
+        self.env_saved = core.ENV_CFG["RULES_SYNC"]
+        core.ENV_CFG["RULES_SYNC"] = "on"          # a Runtime.bootstrap a beallitasokat az env-alapertekekre allitja vissza
         self.rt = runtime.Runtime(Store())
         self.rt.bootstrap()
         self.c = TestClient(console.create_app(self.rt, tokens={"read": "r-token", "admin": "a-token"}))
@@ -251,7 +252,7 @@ class KickAndApiTests(SyncCase):
         end = time.monotonic() + 10
         while rulesync._worker["thread"] is not None and time.monotonic() < end:
             time.sleep(0.05)
-        aiops.ENV_CFG["RULES_SYNC"] = self.env_saved
+        core.ENV_CFG["RULES_SYNC"] = self.env_saved
         super().tearDown()
 
     def wait(self, state, timeout=5):
@@ -301,9 +302,9 @@ class KickAndApiTests(SyncCase):
 
     def test_manual_resync_needs_admin_and_an_enabled_sync(self):
         self.assertEqual(self.c.post("/api/v1/rules/sync", headers=self.R).status_code, 403)
-        aiops.CFG["RULES_SYNC"] = "off"
+        core.CFG["RULES_SYNC"] = "off"
         self.assertEqual(self.c.post("/api/v1/rules/sync", headers=self.A).status_code, 409)
-        aiops.CFG["RULES_SYNC"] = "on"
+        core.CFG["RULES_SYNC"] = "on"
         self.c.put("/api/v1/config/rules", headers=self.A, json={"content": {"rules": [rule()]}})
         self.wait("ok")
         n = self.vm.reloads

@@ -13,8 +13,11 @@ percben egy osszefuggo, atfedes nelkuli ablakot dolgoz fel (a darabok vegei egym
 import datetime as dt
 import hashlib
 import re
+from typing import Any
 
-import aiops
+import prefilter
+import core
+import vlogs
 import lifecycle
 
 # (forras, szuro, hoszt-mezo, azonosito-mezo, szint-mezo)  - a collect() forrasaival egyezo szurok (az OPNsense zajos)
@@ -77,7 +80,7 @@ def normalize(tmpl):
     return _AMPM_RX.sub(r"<N>\1", t)
 
 
-STATE = {"mode": "off", "last_scan": None, "next_from": None, "backfill": "", "error": "", "truncated": [],
+STATE: dict[str, Any] = {"mode": "off", "last_scan": None, "next_from": None, "backfill": "", "error": "", "truncated": [],
          "learning_until": "", "last_new": 0, "last_spikes": 0}
 
 
@@ -91,7 +94,7 @@ def level_rank(level):
 
 def _level(src, raw, tmpl):
     if src == "docker":
-        return "error" if re.search(aiops.DOCKER_ERR_RX, tmpl) else "info"
+        return "error" if re.search(prefilter.DOCKER_ERR_RX, tmpl) else "info"
     if src == "journald":
         try:
             return LEVEL_NAMES[int(raw)]
@@ -104,16 +107,16 @@ def _fetch(src, t_from, t_to, limit, with_times, timeout):
     name, flt, hf, idf, lf = src
     by = ", ".join([hf, idf] + ([lf] if lf else []) + ["_msg"])
     agg = "count() as hits" + (", min(_time) as first, max(_time) as last" if with_times else "")
-    q = (f"_time:[{aiops.iso(t_from)}, {aiops.iso(t_to)}) {flt} | collapse_nums | stats by ({by}) {agg} "
+    q = (f"_time:[{core.iso(t_from)}, {core.iso(t_to)}) {flt} | collapse_nums | stats by ({by}) {agg} "
          f"| sort by (hits desc) | limit {limit}")
-    rows = aiops.vl_query(q, timeout=timeout)
+    rows = vlogs.vl_query(q, timeout=timeout)
     out = []
     for r in rows:
         try:
             hits = int(r.get("hits", 0) or 0)
         except ValueError:
             continue
-        tmpl = normalize(aiops.cut(str(r.get("_msg", "")), 400))
+        tmpl = normalize(prefilter.cut(str(r.get("_msg", "")), 400))
         if hits <= 0 or not tmpl.strip():
             continue
         out.append({"source": name, "host": str(r.get(hf, "")), "ident": str(r.get(idf, "")),
@@ -129,7 +132,7 @@ def _key(r):
 
 def _merge(rows):
     """Azonos kulcs (ugyanaz a sablon tobb hoszton) osszevonasa."""
-    out = {}
+    out: dict = {}
     for r in rows:
         k = _key(r)
         if k in out:
@@ -153,7 +156,7 @@ def _migrate(store):
         return
     before, after = store.nov_rekey(lambda r: (_key(dict(r, tmpl=normalize(r["tmpl"]))), normalize(r["tmpl"])))
     store.nov_set_meta("norm", NORM_VERSION)
-    aiops.log(f"novelty: template version v{NORM_VERSION}, {before} patterns -> {after}", event="novelty.rekey", before=before, after=after)
+    core.log(f"novelty: template version v{NORM_VERSION}, {before} patterns -> {after}", event="novelty.rekey", before=before, after=after)
 
 
 # ---------------------------------------------------------------- alapvonal feltoltese (elozmenybol)
@@ -172,8 +175,8 @@ def _backfill_chunk(store, now):
     ups = []
     for k, r in _merge(rows).items():
         ups.append({"key": k, "source": r["source"], "host": r["host"], "ident": r["ident"], "level": r["level"], "tmpl": r["tmpl"],
-                    "first_seen": r["first"] or aiops.iso(nxt), "last_seen": r["last"] or aiops.iso(stop), "total": r["hits"],
-                    "since": aiops.iso(start), "last_spike": ""})
+                    "first_seen": r["first"] or core.iso(nxt), "last_seen": r["last"] or core.iso(stop), "total": r["hits"],
+                    "since": core.iso(start), "last_spike": ""})
     if ups:
         store.nov_upsert(ups)
     if trunc:
@@ -182,20 +185,20 @@ def _backfill_chunk(store, now):
     if stop >= end:
         store.nov_set_meta("backfill", "done")
         STATE["backfill"] = "done"
-        aiops.log(f"novelty: baseline ready ({store.nov_counts()['patterns']} patterns)", event="novelty.baseline.ready")
+        core.log(f"novelty: baseline ready ({store.nov_counts()['patterns']} patterns)", event="novelty.baseline.ready")
     else:
-        store.nov_set_meta("bf_next", aiops.iso(stop))
+        store.nov_set_meta("bf_next", core.iso(stop))
 
 
 def _backfill_failed(store, now):
     fails = int(store.nov_meta("bf_fails", "0") or 0) + 1
     store.nov_set_meta("bf_fails", fails)
     if fails >= MAX_BACKFILL_FAILS:
-        until = now + dt.timedelta(hours=aiops.CFG["NOVELTY_LEARN_HOURS"])
+        until = now + dt.timedelta(hours=core.CFG["NOVELTY_LEARN_HOURS"])
         store.nov_set_meta("backfill", "failed")
-        store.nov_set_meta("learn_until", aiops.iso(until))
+        store.nov_set_meta("learn_until", core.iso(until))
         STATE["backfill"] = "failed"
-        aiops.log("novelty: the backfill failed, a learning period starts", event="novelty.backfill.failed", level="warning")
+        core.log("novelty: the backfill failed, a learning period starts", event="novelty.backfill.failed", level="warning")
 
 
 # ---------------------------------------------------------------- elo feldolgozas
@@ -211,7 +214,8 @@ def reportable_new(new_c):
     1. a traceback-keretsorok kiesnek; 2. az info/notice szintu egyszeri sor kiesik (INFO_MIN_HITS);
     3. ha egy forrasbol ROLLUP_OVER-nel tobb info-minta maradt, helyettuk egy osszesito 'rollup:' lelet jon (peldakkal).
     A warning vagy sulyosabb mintak (a traceback kivetelevel) mind egyenkent maradnak."""
-    out, info_by_src = [], {}
+    out: list = []
+    info_by_src: dict = {}
     for r in new_c:
         if TRACEBACK_RX.match(r["tmpl"]):
             continue
@@ -225,10 +229,10 @@ def reportable_new(new_c):
             continue
         rs.sort(key=lambda r: -r["hits"])
         hosts = sorted({r["host"] for r in rs})
-        ex = " || ".join(aiops.cut(r["tmpl"], 110) for r in rs[:ROLLUP_EXAMPLES])
+        ex = " || ".join(prefilter.cut(r["tmpl"], 110) for r in rs[:ROLLUP_EXAMPLES])
         out.append({"key": "rollup:" + hashlib.sha1(f"{source}|{ident}".encode("utf-8", "replace")).hexdigest()[:16],
                     "source": source, "host": hosts[0] if len(hosts) == 1 else "(several)", "ident": ident, "level": "info",
-                    "tmpl": aiops.cut(f"{len(rs)} new info patterns from this source in one scan window, e.g.: {ex}", 400),
+                    "tmpl": prefilter.cut(f"{len(rs)} new info patterns from this source in one scan window, e.g.: {ex}", 400),
                     "hits": sum(r["hits"] for r in rs)})
     return out
 
@@ -241,24 +245,24 @@ def _process(store, known, rows, t_from, t_to, now, learning):
     for k, r in keyed.items():
         ex = existing.get(k)
         row = {"key": k, "source": r["source"], "host": r["host"], "ident": r["ident"], "level": r["level"], "tmpl": r["tmpl"],
-               "first_seen": aiops.iso(t_from), "last_seen": aiops.iso(t_to), "total": r["hits"], "since": aiops.iso(t_from),
+               "first_seen": core.iso(t_from), "last_seen": core.iso(t_to), "total": r["hits"], "since": core.iso(t_from),
                "last_spike": ""}
         if ex is None:
             if not learning and _is_reportable(known, r, now):
                 new_c.append(r | {"key": k})
         else:
             mins = (t_from - _utc(ex["since"])).total_seconds() / 60
-            if mins >= MIN_TRACK_MIN and r["hits"] >= aiops.CFG["NOVELTY_SPIKE_MIN"]:
+            if mins >= MIN_TRACK_MIN and r["hits"] >= core.CFG["NOVELTY_SPIKE_MIN"]:
                 mean = ex["total"] / mins  # sor / perc, az aktualis ablak elott
-                if (r["hits"] / win_min >= aiops.CFG["NOVELTY_SPIKE_FACTOR"] * max(mean, 0.005)
+                if (r["hits"] / win_min >= core.CFG["NOVELTY_SPIKE_FACTOR"] * max(mean, 0.005)
                         and (not ex["last_spike"] or _utc(ex["last_spike"]) + dt.timedelta(hours=SPIKE_COOLDOWN_H) <= now)
                         and _is_reportable(known, r, now)):
                     spikes.append(r | {"key": k, "baseline": round(mean * win_min, 1)})
-                    row["last_spike"] = aiops.iso(now)
+                    row["last_spike"] = core.iso(now)
         ups.append(row)
     if ups:
         store.nov_upsert(ups)
-    ts = aiops.iso(now)
+    ts = core.iso(now)
     items = []
     new_c = reportable_new(new_c)
     new_c.sort(key=lambda r: (level_rank(r["level"]), -r["hits"]))
@@ -281,7 +285,7 @@ def _process(store, known, rows, t_from, t_to, now, learning):
 def _scan(store, known, now):
     nf = _utc(store.nov_meta("next_from"))
     due = (now - dt.timedelta(seconds=VL_OFFSET_S)).replace(microsecond=0)
-    if (due - nf).total_seconds() < aiops.CFG["NOVELTY_INTERVAL_MIN"] * 60:
+    if (due - nf).total_seconds() < core.CFG["NOVELTY_INTERVAL_MIN"] * 60:
         return
     to = min(due, nf + dt.timedelta(hours=MAX_WINDOW_H))
     rows, trunc = [], []
@@ -293,18 +297,18 @@ def _scan(store, known, now):
     lu = store.nov_meta("learn_until")
     learning = bool(lu) and now < _utc(lu)
     _process(store, known, rows, nf, to, now, learning)
-    store.nov_set_meta("next_from", aiops.iso(to))
+    store.nov_set_meta("next_from", core.iso(to))
     STATE["truncated"] = trunc
-    STATE["last_scan"] = aiops.iso(now)
-    store.nov_prune(aiops.iso(now - dt.timedelta(days=RETAIN_PATTERNS_DAYS)), MAX_PATTERNS,
-                    aiops.iso(now - dt.timedelta(days=RETAIN_FINDINGS_DAYS)), MAX_FINDINGS)
-    store.nov_autodismiss(aiops.iso(now - dt.timedelta(days=INFO_AUTO_DISMISS_DAYS)), SEVERE_LEVELS)
+    STATE["last_scan"] = core.iso(now)
+    store.nov_prune(core.iso(now - dt.timedelta(days=RETAIN_PATTERNS_DAYS)), MAX_PATTERNS,
+                    core.iso(now - dt.timedelta(days=RETAIN_FINDINGS_DAYS)), MAX_FINDINGS)
+    store.nov_autodismiss(core.iso(now - dt.timedelta(days=INFO_AUTO_DISMISS_DAYS)), SEVERE_LEVELS)
 
 
 def step(store, known, now=None):
     """A hatterszal minden korben hivja; maga donti el, kell-e dolgoznia. SOHA nem dob kivetelt."""
-    now = now or aiops.utcnow()
-    mode = aiops.CFG["NOVELTY_MODE"]
+    now = now or core.utcnow()
+    mode = core.CFG["NOVELTY_MODE"]
     STATE["mode"] = mode
     if mode != "report" or store is None:
         return
@@ -312,15 +316,15 @@ def step(store, known, now=None):
         if not store.nov_meta("next_from"):
             store.nov_set_meta("norm", NORM_VERSION)  # uj telepites: a minta mar az uj sablonkepzessel kerul be
             live_from = (now - dt.timedelta(seconds=VL_OFFSET_S + 30)).replace(microsecond=0)
-            store.nov_set_meta("next_from", aiops.iso(live_from))
-            days = aiops.CFG["NOVELTY_BACKFILL_DAYS"]
+            store.nov_set_meta("next_from", core.iso(live_from))
+            days = core.CFG["NOVELTY_BACKFILL_DAYS"]
             if days > 0:
                 start = live_from - dt.timedelta(days=days)
-                for k, v in (("bf_start", aiops.iso(start)), ("bf_next", aiops.iso(start)), ("bf_end", aiops.iso(live_from)),
+                for k, v in (("bf_start", core.iso(start)), ("bf_next", core.iso(start)), ("bf_end", core.iso(live_from)),
                              ("backfill", "running")):
                     store.nov_set_meta(k, v)
             else:
-                store.nov_set_meta("learn_until", aiops.iso(now + dt.timedelta(hours=aiops.CFG["NOVELTY_LEARN_HOURS"])))
+                store.nov_set_meta("learn_until", core.iso(now + dt.timedelta(hours=core.CFG["NOVELTY_LEARN_HOURS"])))
         _migrate(store)
         STATE["next_from"] = store.nov_meta("next_from")
         STATE["backfill"] = store.nov_meta("backfill", "")
@@ -336,10 +340,10 @@ def step(store, known, now=None):
         STATE["error"] = ""
     except (OSError, ValueError) as e:
         STATE["error"] = f"{type(e).__name__}: {e}"[:200]
-        aiops.log(f"novelty: query failed: {e}", key="novelty", event="novelty.query.failed", level="warning", error=type(e).__name__)
+        core.log(f"novelty: query failed: {e}", key="novelty", event="novelty.query.failed", level="warning", error=type(e).__name__)
     except Exception as e:  # noqa: BLE001 - a hatterszal ne haljon meg
         STATE["error"] = f"{type(e).__name__}: {e}"[:200]
-        aiops.log(f"novelty: unexpected error: {type(e).__name__}: {e}", key="novelty", event="novelty.error", level="error", error=type(e).__name__)
+        core.log(f"novelty: unexpected error: {type(e).__name__}: {e}", key="novelty", event="novelty.error", level="error", error=type(e).__name__)
 
 
 def run_loop(store, get_known, period_s=20):
@@ -348,21 +352,21 @@ def run_loop(store, get_known, period_s=20):
         try:
             step(store, get_known())
         except Exception as e:  # noqa: BLE001
-            aiops.log(f"novelty loop error: {type(e).__name__}: {e}", key="novelty_loop", event="novelty.loop.error", level="error", error=type(e).__name__)
+            core.log(f"novelty loop error: {type(e).__name__}: {e}", key="novelty_loop", event="novelty.loop.error", level="error", error=type(e).__name__)
         lifecycle.sleep(period_s)
 
 
 def status(store):
     c = store.nov_counts() if store is not None else {"patterns": 0, "open_findings": 0}
-    return dict(STATE) | c | {"interval_min": aiops.CFG["NOVELTY_INTERVAL_MIN"], "spike_factor": aiops.CFG["NOVELTY_SPIKE_FACTOR"],
-                              "spike_min": aiops.CFG["NOVELTY_SPIKE_MIN"]}
+    return dict(STATE) | c | {"interval_min": core.CFG["NOVELTY_INTERVAL_MIN"], "spike_factor": core.CFG["NOVELTY_SPIKE_FACTOR"],
+                              "spike_min": core.CFG["NOVELTY_SPIKE_MIN"]}
 
 
 def digest_lines(store, t_from, t_to, limit=10):
     """A napi osszefoglalo bemenetenek szakasza: az ablakban talalt, meg nem elintezett leletek (sulyossag, majd gyakorisag szerint)."""
-    if store is None or aiops.CFG["NOVELTY_MODE"] != "report":
+    if store is None or core.CFG["NOVELTY_MODE"] != "report":
         return []
-    lo, hi = aiops.iso(t_from), aiops.iso(t_to)
+    lo, hi = core.iso(t_from), core.iso(t_to)
     items = [i for i in store.nov_findings("open", since=lo, limit=300) if i["ts"] <= hi]
     if not items:
         return []
@@ -371,7 +375,7 @@ def digest_lines(store, t_from, t_to, limit=10):
            "They are NOT necessarily problems: report one only if the text itself shows a real fault; otherwise ignore it."]
     for i in items[:limit]:
         what = "NEW" if i["kind"] == "new" else f"SPIKE (usual ~{i['baseline']:g} per window)"
-        out.append(f"{i['host']} | {i['ident']} | {i['level']} | {what} {i['hits']}x | {aiops.cut(i['tmpl'], 160)}")
+        out.append(f"{i['host']} | {i['ident']} | {i['level']} | {what} {i['hits']}x | {prefilter.cut(i['tmpl'], 160)}")
     if len(items) > limit:
         out.append(f"(+{len(items) - limit} more not shown)")
     return out

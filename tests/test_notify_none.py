@@ -12,6 +12,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("STATE_FILE", os.path.join(os.environ.get("TEMP", "/tmp"), "aiops-test-state.json"))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import aiops  # noqa: E402
+import alertev  # noqa: E402
+import vlogs  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 23, 8, 0, tzinfo=dt.timezone.utc)
 
@@ -22,30 +24,30 @@ def alerts(*notifies):
 
 class LogOnlyTests(IsolatedTestCase):
     def test_all_alerts_must_be_none(self):
-        self.assertTrue(aiops.alerts_log_only(alerts("none")))
-        self.assertTrue(aiops.alerts_log_only(alerts("none", "NONE")))
-        self.assertFalse(aiops.alerts_log_only(alerts("none", "direct")))     # vegyes csoport: feldolgozodik
-        self.assertFalse(aiops.alerts_log_only(alerts("none", None)))
-        self.assertFalse(aiops.alerts_log_only(alerts("direct")))
-        self.assertFalse(aiops.alerts_log_only(alerts(None)))
+        self.assertTrue(alertev.alerts_log_only(alerts("none")))
+        self.assertTrue(alertev.alerts_log_only(alerts("none", "NONE")))
+        self.assertFalse(alertev.alerts_log_only(alerts("none", "direct")))     # vegyes csoport: feldolgozodik
+        self.assertFalse(alertev.alerts_log_only(alerts("none", None)))
+        self.assertFalse(alertev.alerts_log_only(alerts("direct")))
+        self.assertFalse(alertev.alerts_log_only(alerts(None)))
 
     def test_missing_or_broken_input_is_not_log_only(self):
         for v in ("", None, "not json", "{}", "[]", '["x"]', '[{"labels": "x"}]', 5):
-            self.assertFalse(aiops.alerts_log_only(v), v)
+            self.assertFalse(alertev.alerts_log_only(v), v)
 
 
 class PollTests(IsolatedTestCase):
     def setUp(self):
-        self.saved = (aiops.vl_query, aiops.vl_insert, dict(aiops.STATUS))
-        aiops.vl_insert = lambda rows: None
+        self.saved = (vlogs.vl_query, vlogs.vl_insert, dict(aiops.STATUS))
+        vlogs.vl_insert = lambda rows: None
 
     def tearDown(self):
-        aiops.vl_query, aiops.vl_insert = self.saved[:2]
+        vlogs.vl_query, vlogs.vl_insert = self.saved[:2]
         aiops.STATUS.clear()
         aiops.STATUS.update(self.saved[2])
 
     def poll(self, *rows):
-        aiops.vl_query = lambda q, timeout=None: list(rows)
+        vlogs.vl_query = lambda q, timeout=None: list(rows)
         state = {"pending": [], "last_alert_ts": "2026-11-23T07:00:00.000000Z", "recent_alert_keys": {}, "incident_times": []}
         aiops.poll_incidents(state, NOW)
         return state

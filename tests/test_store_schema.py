@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from fastapi.testclient import TestClient  # noqa: E402
 
 import aiops  # noqa: E402
+import vlogs  # noqa: E402
 import console  # noqa: E402
 import runtime  # noqa: E402
 import store as store_mod  # noqa: E402
@@ -148,7 +149,7 @@ class AuditCopy(IsolatedTestCase):
     def test_events_are_shipped_redacted_and_the_queue_empties(self):
         self.s.audit("admin", "config.put.settings", "rev 3: webhook https://x.example/api?token=supersecretvalue123")
         sent = []
-        with mock.patch.object(aiops, "vl_insert", side_effect=lambda evs, timeout=None: sent.extend(evs)):
+        with mock.patch.object(vlogs, "vl_insert", side_effect=lambda evs, timeout=None: sent.extend(evs)):
             aiops.flush_audit(self.s)
         audit_evs = [e for e in sent if e["kind"] == "audit"]
         self.assertEqual(len(audit_evs), 1)
@@ -162,13 +163,13 @@ class AuditCopy(IsolatedTestCase):
         self.s.audit("admin", "a", "b")
         sent = []
         with mock.patch.object(aiops.time, "monotonic", return_value=5.0), \
-                mock.patch.object(aiops, "vl_insert", side_effect=lambda evs, timeout=None: sent.extend(evs)):
+                mock.patch.object(vlogs, "vl_insert", side_effect=lambda evs, timeout=None: sent.extend(evs)):
             aiops.flush_audit(self.s)
         self.assertEqual(len([e for e in sent if e["kind"] == "audit_anchor"]), 1)
 
     def test_vl_failure_keeps_the_queue_for_the_next_round(self):
         self.s.audit("admin", "a", "b")
-        with mock.patch.object(aiops, "vl_insert", side_effect=OSError("down")):
+        with mock.patch.object(vlogs, "vl_insert", side_effect=OSError("down")):
             aiops.flush_audit(self.s)
         self.assertEqual(len(aiops.AUDIT_OUT), 1)
 
@@ -176,7 +177,7 @@ class AuditCopy(IsolatedTestCase):
         self.s.audit("admin", "a", "b")
         anchors = []
         ins = lambda evs, timeout=None: anchors.extend(e for e in evs if e["kind"] == "audit_anchor")  # noqa: E731
-        with mock.patch.object(aiops, "vl_insert", side_effect=ins):
+        with mock.patch.object(vlogs, "vl_insert", side_effect=ins):
             aiops.flush_audit(self.s)
             self.s.audit("admin", "c", "d")
             aiops.flush_audit(self.s)                    # within the hour: no second anchor
@@ -199,7 +200,7 @@ class VerifyEndpoint(IsolatedTestCase):
         head = self.rt.store.audit_head()
         anchors = [{"_time": "t1", "audit_id": str(head["id"]), "hash": head["hash"]},
                    {"_time": "t2", "audit_id": str(head["id"]), "hash": "0" * 64}]          # the second was rewritten
-        with mock.patch.object(aiops, "vl_query", return_value=anchors):
+        with mock.patch.object(vlogs, "vl_query", return_value=anchors):
             r = self.c.get("/api/v1/audit/verify", headers=self.A).json()
         self.assertTrue(r["local"]["ok"])
         self.assertEqual(r["anchors"]["checked"], 2)

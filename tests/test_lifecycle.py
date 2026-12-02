@@ -10,6 +10,7 @@ from _base import IsolatedTestCase
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 import aiops  # noqa: E402
+import core  # noqa: E402
 import lifecycle  # noqa: E402
 import novelty  # noqa: E402
 import rulesync  # noqa: E402
@@ -46,14 +47,14 @@ class Lifecycle(IsolatedTestCase):
             self.stop_and_check("novelty")
 
     def test_supervisor_loop_stops(self):
-        aiops.CFG["SUPERVISOR_MODE"] = "off"
+        core.CFG["SUPERVISOR_MODE"] = "off"
         lifecycle.start(supervisor.run_loop, "supervisor", args=(None,))
         time.sleep(0.1)
         self.stop_and_check("supervisor")
 
     def test_service_loop_stops_with_its_endpoint_check_and_saves_state(self):
         with tempfile.TemporaryDirectory() as d:
-            aiops.CFG.update(STATE_FILE=os.path.join(d, "state.json"), LOOP_S=60, HEARTBEAT_S=0, INCIDENT_POLL_S=3600)
+            core.CFG.update(STATE_FILE=os.path.join(d, "state.json"), LOOP_S=60, HEARTBEAT_S=0, INCIDENT_POLL_S=3600)
             quiet = {n: mock.DEFAULT for n in ("handle_commands", "schedule_digest", "poll_incidents",
                                               "flush_alerts", "expire_jobs", "EndpointPool")}
             with mock.patch.multiple(aiops, **quiet) as m:
@@ -65,7 +66,7 @@ class Lifecycle(IsolatedTestCase):
                 self.assertTrue(m["flush_alerts"].called)
                 self.assertFalse(hasattr(aiops, "poll_detectors"))      # alpha.49: a detektor-motor torolve
                 self.stop_and_check("aiops-worker", "endpoint-check")
-            self.assertTrue(os.path.exists(aiops.CFG["STATE_FILE"]))
+            self.assertTrue(os.path.exists(core.CFG["STATE_FILE"]))
 
     def test_rulesync_verify_gives_up_on_shutdown_without_a_verdict(self):
         lifecycle.STOP.set()

@@ -17,7 +17,7 @@ A renderelt fajl determinisztikus (ugyanabbol a dokumentumbol ugyanaz a szoveg);
 import json
 import re
 
-import aiops
+import core
 import logsql
 
 KINDS = ("count", "silence", "absent", "raw")
@@ -113,8 +113,8 @@ def validate(doc):
         extra = sorted(set(r) - COMMON - KIND_FIELDS[kind])
         if extra:
             errs.append(f"{where}: field(s) not valid for kind {kind}: {', '.join(extra)}")
-        if r.get("severity", "medium") not in aiops.SEVERITIES:
-            errs.append(f"{where}: severity must be one of {', '.join(aiops.SEVERITIES)}")
+        if r.get("severity", "medium") not in core.SEVERITIES:
+            errs.append(f"{where}: severity must be one of {', '.join(core.SEVERITIES)}")
         if r.get("notify", "triage") not in NOTIFY:
             errs.append(f"{where}: notify must be one of {', '.join(NOTIFY)}")
         if not isinstance(r.get("enabled", True), bool):

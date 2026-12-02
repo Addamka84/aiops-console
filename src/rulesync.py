@@ -18,47 +18,50 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
 import aiops
+import core
+import vlogs
 import lifecycle
 import rules
 
 _LOCK = threading.Lock()          # egyszerre egy kiadas
 _STATE_LOCK = threading.Lock()
-STATE = {"state": "off", "message": "", "ts": "", "rev": 0, "applied_rev": 0, "rules": 0}
+STATE: dict[str, Any] = {"state": "off", "message": "", "ts": "", "rev": 0, "applied_rev": 0, "rules": 0}
 _kick_lock = threading.Lock()
-_worker = {"thread": None, "again": False, "force": False, "store": None}
+_worker: dict[str, Any] = {"thread": None, "again": False, "force": False, "store": None}
 FAIL_FAST_S = 6      # ennyi ido utan egy "sikertelen reload" jelzes veglegesnek szamit (a metrika a reload elott meg a regi lehet)
 POLL_S = 2
 _OK_RX = re.compile(r"^vmalert_config_last_reload_successful\s+(\S+)\s*$", re.M)
 
 
 def configured():
-    return bool(aiops.CFG.get("VMALERT_URL") and aiops.CFG.get("RULES_DIR"))
+    return bool(core.CFG.get("VMALERT_URL") and core.CFG.get("RULES_DIR"))
 
 
 def enabled():
-    return configured() and aiops.CFG.get("RULES_SYNC") == "on"
+    return configured() and core.CFG.get("RULES_SYNC") == "on"
 
 
 def _set(state, message, **kw):
     with _STATE_LOCK:
-        STATE.update(state=state, message=str(message)[:500], ts=aiops.iso(aiops.utcnow()), **kw)
+        STATE.update(state=state, message=str(message)[:500], ts=core.iso(core.utcnow()), **kw)
         snap = dict(STATE)
-    aiops.log(f"rules-sync: {state}: {message}", key="rules_sync", event=f"rules.sync.{state}", level="error" if state == "error" else "info")
+    core.log(f"rules-sync: {state}: {message}", key="rules_sync", event=f"rules.sync.{state}", level="error" if state == "error" else "info")
     return snap
 
 
 def status():
     with _STATE_LOCK:
         out = dict(STATE)
-    out.update(configured=configured(), sync=aiops.CFG.get("RULES_SYNC", "off"))
+    out.update(configured=configured(), sync=core.CFG.get("RULES_SYNC", "off"))
     return out
 
 
 # ---------------------------------------------------------------- vmalert
 def _vm(method, path, timeout=10):
-    req = urllib.request.Request(aiops.CFG["VMALERT_URL"].rstrip("/") + path, data=b"" if method == "POST" else None, method=method)
+    req = urllib.request.Request(core.CFG["VMALERT_URL"].rstrip("/") + path, data=b"" if method == "POST" else None, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, r.read().decode("utf-8", "replace")
 
@@ -160,13 +163,13 @@ def dry_run(doc):
     """Minden engedelyezett szabaly kifejezese lefut a VictoriaLogson, a vmalert-kiertekeles idoablakara korlatozva (start/end), sorkorlattal es
     valaszmeret-korlattal (audit M3). Elutasitas: a VictoriaLogs hibat ad, tul sok eredmenysor jon, a valasz tul nagy, VAGY idotullepes
     (korabban az idotullepes atment: egy percenkent futo, 20 mp-nel lassabb szabaly a vmalertet es a VictoriaLogs-ot is terhelne). -> hibauzenet vagy None."""
-    now = aiops.utcnow()
+    now = core.utcnow()
     for r in (rules.full(x) for x in doc.get("rules", [])):
         if not r["enabled"]:
             continue
         q = f"{rules.expr(r)} | limit {DRY_MAX_SERIES + 1}"
         try:
-            rows = aiops.vl_query(q, timeout=DRY_TIMEOUT_S, start=now - aiops.dt.timedelta(minutes=_dry_span_min(r)), end=now, max_bytes=DRY_MAX_BYTES)
+            rows = vlogs.vl_query(q, timeout=DRY_TIMEOUT_S, start=now - aiops.dt.timedelta(minutes=_dry_span_min(r)), end=now, max_bytes=DRY_MAX_BYTES)
         except urllib.error.HTTPError as e:
             try:
                 body = e.read().decode("utf-8", "replace").strip()
@@ -197,7 +200,7 @@ def apply(doc, rev, force=False):
         except ValueError as e:
             return _set("error", f"revision {rev} is invalid: {e}", rev=rev)
         text = out["files"][rules.FILE_NAME] if out["rules"] else None
-        path = os.path.join(aiops.CFG["RULES_DIR"], rules.FILE_NAME)
+        path = os.path.join(core.CFG["RULES_DIR"], rules.FILE_NAME)
         try:
             old = _read(path)
         except OSError as e:
@@ -207,7 +210,7 @@ def apply(doc, rev, force=False):
         err = dry_run(doc)
         if err:
             return _set("error", f"revision {rev} not applied: {err}", rev=rev)
-        timeout_s = max(5, int(aiops.CFG.get("RULES_SYNC_TIMEOUT_S", 40)))
+        timeout_s = max(5, int(core.CFG.get("RULES_SYNC_TIMEOUT_S", 40)))
         try:
             _write(path, text)
         except OSError as e:

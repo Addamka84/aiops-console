@@ -305,7 +305,7 @@ class Store:
         (osszeg, legkorabbi/legkesobbi latas). Egy tranzakcio: hiba eseten semmi sem valtozik. -> (elotte, utana)"""
         with self.lock:
             rows = [dict(r) for r in self.db.execute("SELECT * FROM nov_patterns").fetchall()]
-            merged = {}
+            merged: dict = {}
             for r in rows:
                 key, tmpl = fn(r)
                 m = merged.get(key)

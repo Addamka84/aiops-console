@@ -11,7 +11,7 @@ os.environ["KNOWN_FILE"] = os.path.join(HERE, "fixtures", "known.json")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-import aiops  # noqa: E402
+import vlogs  # noqa: E402
 import console  # noqa: E402
 import settings  # noqa: E402
 import rules  # noqa: E402
@@ -78,12 +78,12 @@ class CoverageCandidatesTests(IsolatedTestCase):
         store = Store()
         store.nov_add_findings([finding(host="cam1", ident="motors-daemon", level="err", tmpl="motor stalled <N>"),
                                 finding(host="cam1", ident="chatty", level="info", tmpl="hello <N>")])
-        orig = aiops.vl_query
-        aiops.vl_query = lambda q, timeout=None: []          # a tar ures: csak a novelty-jeloltek maradnak
+        orig = vlogs.vl_query
+        vlogs.vl_query = lambda q, timeout=None: []          # a tar ures: csak a novelty-jeloltek maradnak
         try:
             inp, refs = supervisor.coverage_input(dets=[], store=store)
         finally:
-            aiops.vl_query = orig
+            vlogs.vl_query = orig
         got = {(i["host"], i["ident"]) for i in inp["items"]}
         self.assertEqual(got, {("cam1", "motors-daemon")})   # az info szintu nem jelolt
         self.assertTrue(inp["items"][0]["filter"].startswith("host:=cam1 appname:=motors-daemon"))

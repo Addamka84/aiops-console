@@ -11,6 +11,8 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 os.environ.setdefault("KNOWN_FILE", os.path.join(HERE, "fixtures", "known.json"))
 
 import aiops  # noqa: E402
+import vlogs  # noqa: E402
+import core  # noqa: E402
 import maintenance  # noqa: E402
 import topology  # noqa: E402
 
@@ -73,21 +75,21 @@ class MatchTests(IsolatedTestCase):
 
 class PollTests(IsolatedTestCase):
     def setUp(self):
-        self.saved = (aiops.vl_query, dict(aiops.CFG), aiops.TOPOLOGY)
+        self.saved = (vlogs.vl_query, dict(core.CFG), core.TOPOLOGY)
         rows = [{"_time": "2026-11-25T12:00:01.1Z", "alertname": "JournaldCritical", "alert_root": "", "_msg": "[FIRING] JournaldCritical: homesrv / x", "alerts": ""},
                 {"_time": "2026-11-25T12:00:02.1Z", "alertname": "KumaMonitorDown", "alert_root": "", "_msg": "[FIRING] Kuma: homesrv3 DOWN", "alerts": ""}]
-        aiops.vl_query = lambda q, timeout=None, **kw: rows
-        aiops.CFG.update({"CORRELATE_MODE": "off"})
-        aiops.TOPOLOGY = TOPO
+        vlogs.vl_query = lambda q, timeout=None, **kw: rows
+        core.CFG.update({"CORRELATE_MODE": "off"})
+        core.TOPOLOGY = TOPO
         now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
         maintenance.set_active({"windows": [win(start=maintenance.fmt_ts(now - dt.timedelta(minutes=5)),
                                                 end=maintenance.fmt_ts(now + dt.timedelta(hours=1)))]})
 
     def tearDown(self):
-        aiops.vl_query = self.saved[0]
-        aiops.CFG.clear()
-        aiops.CFG.update(self.saved[1])
-        aiops.TOPOLOGY = self.saved[2]
+        vlogs.vl_query = self.saved[0]
+        core.CFG.clear()
+        core.CFG.update(self.saved[1])
+        core.TOPOLOGY = self.saved[2]
         maintenance.set_active({})
 
     def test_alert_in_window_is_only_logged(self):
@@ -105,14 +107,14 @@ class ApiTests(IsolatedTestCase):
         import runtime
         from fastapi.testclient import TestClient
         from store import Store
-        self.saved = aiops.TOPOLOGY
+        self.saved = core.TOPOLOGY
         self.rt = runtime.Runtime(Store())
         self.rt.bootstrap()
-        aiops.TOPOLOGY = TOPO
+        core.TOPOLOGY = TOPO
         self.c = TestClient(console.create_app(self.rt, tokens={"read": "r-token", "admin": "a-token"}))
 
     def tearDown(self):
-        aiops.TOPOLOGY = self.saved
+        core.TOPOLOGY = self.saved
         maintenance.set_active({})
 
     def test_add_list_end_and_status(self):

@@ -14,8 +14,14 @@ import json
 import re
 import threading
 import time
+from typing import Any
 
 import aiops
+import prefilter
+import llm
+import knownrules
+import core
+import vlogs
 import lifecycle
 import logsql
 import metrics
@@ -72,7 +78,7 @@ REPORT_SCHEMA = {
         "summary": {"type": "string"},
         "findings": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["task", "severity", "title", "detail", "refs", "regex", "query"],
-            "properties": {"task": {"type": "string", "enum": list(TASKS)}, "severity": {"type": "string", "enum": list(aiops.SEVERITIES)},
+            "properties": {"task": {"type": "string", "enum": list(TASKS)}, "severity": {"type": "string", "enum": list(core.SEVERITIES)},
                            "title": {"type": "string"}, "detail": {"type": "string"},
                            "refs": {"type": "array", "items": {"type": "string"}}, "regex": {"type": "string"}, "query": {"type": "string"}}}},
     },
@@ -88,7 +94,7 @@ from redact import redact, redact_obj  # noqa: E402,F401
 
 
 def _day(now=None):
-    return (now or aiops.utcnow()).strftime("%Y-%m-%d")
+    return (now or core.utcnow()).strftime("%Y-%m-%d")
 
 
 def tokens_today(store, now=None):
@@ -101,7 +107,7 @@ def add_tokens(store, n, now=None):
 
 
 def budget_left(store, now=None):
-    return aiops.CFG["SUPERVISOR_MAX_TOKENS_PER_DAY"] - tokens_today(store, now)
+    return core.CFG["SUPERVISOR_MAX_TOKENS_PER_DAY"] - tokens_today(store, now)
 
 
 def est_tokens(*texts):
@@ -112,8 +118,8 @@ def est_tokens(*texts):
 
 def snapshot(store, now=None):
     """A modell bemenete: a szolgaltatas allapota az elmult WINDOW_H orara. Sosem dob kivetelt (a hiany jelezve van a mezoben)."""
-    now = now or aiops.utcnow()
-    snap = {"window_hours": WINDOW_H, "now": aiops.iso(now), "novelty": {}, "alerts": [], "incident": None, "proposals": {},
+    now = now or core.utcnow()
+    snap = {"window_hours": WINDOW_H, "now": core.iso(now), "novelty": {}, "alerts": [], "incident": None, "proposals": {},
             "notes": ["novelty.known_patterns_baseline is the size of the learned baseline of known log patterns, NOT a number of findings or problems.",
                       "novelty.open_findings are unreviewed new-pattern / rate-spike findings (mostly harmless); they are not incidents.",
                       "Proposals with status approved are changes that were already applied; only status pending waits for a decision.",
@@ -124,7 +130,7 @@ def snapshot(store, now=None):
     except Exception as e:  # noqa: BLE001
         snap["novelty_error"] = type(e).__name__
     try:
-        rows = aiops.vl_query(f"_time:{WINDOW_H}h appname:alert | sort by (_time desc) | limit 80 | fields _time, _msg", timeout=20)
+        rows = vlogs.vl_query(f"_time:{WINDOW_H}h appname:alert | sort by (_time desc) | limit 80 | fields _time, _msg", timeout=20)
         snap["alerts"] = [{"time": str(r.get("_time", ""))[:19], "msg": str(r.get("_msg", ""))[:240]} for r in rows]
     except (OSError, ValueError, http.client.HTTPException) as e:
         snap["alerts_error"] = type(e).__name__
@@ -145,7 +151,7 @@ _RX_ALERT = re.compile(r"^\[(FIRING|RESOLVED)\]\s+(\S+)")
 def rule_report(snap):
     """Determinisztikus jelentes a pillanatkepbol (modell nelkul): a mock modell es a koltsegkeret-tullepes tartaleka."""
     findings = []
-    fired = {}
+    fired: dict = {}
     for a in snap.get("alerts") or []:
         m = _RX_ALERT.match(a.get("msg", ""))
         if m and m.group(1) == "FIRING":
@@ -189,7 +195,7 @@ class OpenAIModel:
         for fmt in (schema_fmt, {"type": "json_object"}):
             body = json.dumps(dict(base, response_format=fmt)).encode("utf-8")
             try:
-                status, raw = aiops._http(self.url, "POST", "/v1/chat/completions", body, timeout=self.timeout, headers=headers)
+                status, raw = llm._http(self.url, "POST", "/v1/chat/completions", body, timeout=self.timeout, headers=headers)
             except (OSError, http.client.HTTPException) as e:
                 raise ModelError(f"call failed ({type(e).__name__})")
             if status in (400, 422) and fmt is schema_fmt:
@@ -224,7 +230,7 @@ class OllamaModel:
         if self.reasoning:    # gpt-oss: low|medium|high; mas modelleknel a nem-logikai ertek figyelmen kivul marad
             body["think"] = self.reasoning
         try:
-            status, raw = aiops._http(self.url, "POST", "/api/chat", json.dumps(body).encode("utf-8"), timeout=self.timeout)
+            status, raw = llm._http(self.url, "POST", "/api/chat", json.dumps(body).encode("utf-8"), timeout=self.timeout)
         except (OSError, http.client.HTTPException) as e:
             raise ModelError(f"call failed ({type(e).__name__})")
         if status != 200:
@@ -241,17 +247,17 @@ class OllamaModel:
 
 
 def make_model():
-    api = aiops.CFG["SUPERVISOR_API"]
+    api = core.CFG["SUPERVISOR_API"]
     if api == "mock":
         return MockModel()
-    if not aiops.CFG["SUPERVISOR_URL"] or not aiops.CFG["SUPERVISOR_MODEL"]:
+    if not core.CFG["SUPERVISOR_URL"] or not core.CFG["SUPERVISOR_MODEL"]:
         raise ModelError("SUPERVISOR_URL / SUPERVISOR_MODEL are not set")
     if api == "ollama":
-        return OllamaModel(aiops.CFG["SUPERVISOR_URL"], aiops.CFG["SUPERVISOR_MODEL"], aiops.CFG["SUPERVISOR_TIMEOUT_S"],
-                           aiops.CFG["SUPERVISOR_NUM_CTX"], aiops.CFG["SUPERVISOR_MAX_OUT_TOKENS"], aiops.CFG["SUPERVISOR_REASONING"])
-    key = aiops.CFG["SUPERVISOR_KEY"] if aiops.llm_host_allowed(aiops.CFG["SUPERVISOR_URL"]) else ""   # a kulcs csak engedelyezett hosztra (audit M7)
-    return OpenAIModel(aiops.CFG["SUPERVISOR_URL"], aiops.CFG["SUPERVISOR_MODEL"], key, aiops.CFG["SUPERVISOR_TIMEOUT_S"],
-                       aiops.CFG["SUPERVISOR_MAX_OUT_TOKENS"], aiops.CFG["SUPERVISOR_REASONING"])
+        return OllamaModel(core.CFG["SUPERVISOR_URL"], core.CFG["SUPERVISOR_MODEL"], core.CFG["SUPERVISOR_TIMEOUT_S"],
+                           core.CFG["SUPERVISOR_NUM_CTX"], core.CFG["SUPERVISOR_MAX_OUT_TOKENS"], core.CFG["SUPERVISOR_REASONING"])
+    key = core.CFG["SUPERVISOR_KEY"] if llm.llm_host_allowed(core.CFG["SUPERVISOR_URL"]) else ""   # a kulcs csak engedelyezett hosztra (audit M7)
+    return OpenAIModel(core.CFG["SUPERVISOR_URL"], core.CFG["SUPERVISOR_MODEL"], key, core.CFG["SUPERVISOR_TIMEOUT_S"],
+                       core.CFG["SUPERVISOR_MAX_OUT_TOKENS"], core.CFG["SUPERVISOR_REASONING"])
 
 
 
@@ -262,7 +268,7 @@ def noise_input(store):
     """Nyitott novelty-leletek a zajkarbantartashoz. -> (bemenet, {ref: sablon}, [(szint, sablon)] az osszes nyitott leletrol)
     A mar zajnak / szuneteltetesnek / ismert ugynek minosulo leletek (a regi nyitott leletek a szabaly felvetele elott keletkeztek) nem kerulnek
     a modellhez: nincs ertelme ujra zajt javasolni rajuk (kvotat fogyasztana); a vedelmek kontextusa viszont az OSSZES nyitott lelet marad."""
-    cap = max(10, aiops.CFG["SUPERVISOR_MAX_ITEMS"])
+    cap = max(10, core.CFG["SUPERVISOR_MAX_ITEMS"])
     import noisemodel  # kesve: a noisemodel az aiops-ot importalja
     adv = noisemodel.ADVISOR
     adv.ensure()
@@ -286,10 +292,10 @@ def noise_input(store):
 def incident_input(now=None, seen=()):
     """Az utolso INCIDENT_WINDOW_H ora AI-incidensei (a VictoriaLogs pipeline:ai esemenyeibol). -> (bemenet, {ref})
     A seen-ben levo (mar atnezett) incidensek kimaradnak: ugyanaz az incidens a 48 oras ablak miatt kulonben minden ciklusban ujra bekerulne."""
-    n = max(1, min(20, aiops.CFG["SUPERVISOR_MAX_ITEMS"] // 4))
-    heads = aiops.vl_query(f"_time:{INCIDENT_WINDOW_H}h pipeline:ai kind:incident | sort by (_time desc) | limit {n}", timeout=20)
-    issues = aiops.vl_query(f"_time:{INCIDENT_WINDOW_H}h pipeline:ai kind:issue | sort by (_time desc) | limit 400", timeout=20)
-    by_parent = {}
+    n = max(1, min(20, core.CFG["SUPERVISOR_MAX_ITEMS"] // 4))
+    heads = vlogs.vl_query(f"_time:{INCIDENT_WINDOW_H}h pipeline:ai kind:incident | sort by (_time desc) | limit {n}", timeout=20)
+    issues = vlogs.vl_query(f"_time:{INCIDENT_WINDOW_H}h pipeline:ai kind:issue | sort by (_time desc) | limit 400", timeout=20)
+    by_parent: dict = {}
     for i in issues:
         by_parent.setdefault(str(i.get("parent", "")), []).append({
             "title": str(i.get("title", ""))[:160], "severity": str(i.get("severity", "")), "hosts": str(i.get("hosts", ""))[:120],
@@ -327,14 +333,14 @@ def coverage_input(now=None, dets=None, store=None):
     dqs = [str(d.get("query", "")).lower() for d in (dets or [])]
     w = COVERAGE_WINDOW_H
     groups = []
-    for r in aiops.vl_query(f"_time:{w}h PRIORITY:in(0,1,2,3) | stats by (_HOSTNAME, SYSLOG_IDENTIFIER) count() as hits, any(_msg) as sample | sort by (hits desc) | limit 40", timeout=30):
+    for r in vlogs.vl_query(f"_time:{w}h PRIORITY:in(0,1,2,3) | stats by (_HOSTNAME, SYSLOG_IDENTIFIER) count() as hits, any(_msg) as sample | sort by (hits desc) | limit 40", timeout=30):
         groups.append(("journald", r.get("_HOSTNAME", ""), r.get("SYSLOG_IDENTIFIER", ""), r, "_HOSTNAME", "SYSLOG_IDENTIFIER", "PRIORITY:in(0,1,2,3)"))
-    for r in aiops.vl_query(f"_time:{w}h pipeline:syslog severity:in(emerg,alert,crit,err,error) | stats by (host, appname) count() as hits, any(_msg) as sample | sort by (hits desc) | limit 40", timeout=30):
+    for r in vlogs.vl_query(f"_time:{w}h pipeline:syslog severity:in(emerg,alert,crit,err,error) | stats by (host, appname) count() as hits, any(_msg) as sample | sort by (hits desc) | limit 40", timeout=30):
         groups.append(("syslog", r.get("host", ""), r.get("appname", ""), r, "host", "appname", "severity:in(emerg,alert,crit,err,error)"))
     if store is not None:   # a hibaszintu NYITOTT novelty-leletek (ritka, de sulyos uj minta / ugras) is jeloltek, ha a fenti, szintre szuro lekerdezes nem latta
         try:
             have = {(g[0], g[1], g[2]) for g in groups}
-            agg = {}
+            agg: dict = {}
             for f in store.nov_findings("open", limit=500):
                 if str(f["level"]).lower() not in _DANGER_LEVELS or f["source"] not in NOVELTY_FIELDS:
                     continue
@@ -347,7 +353,7 @@ def coverage_input(now=None, dets=None, store=None):
                 groups.append((src, host, ident, r, hf, idf, extra))
         except Exception:  # noqa: BLE001 - a bovites hibaja nem akadalyozhatja a feladatot
             pass
-    alerts = [str(a.get("_msg", "")).lower() for a in aiops.vl_query(f"_time:{COVERAGE_ALERT_DAYS}d appname:alert | fields _msg | limit 3000", timeout=30)]
+    alerts = [str(a.get("_msg", "")).lower() for a in vlogs.vl_query(f"_time:{COVERAGE_ALERT_DAYS}d appname:alert | fields _msg | limit 3000", timeout=30)]
     known = GET_KNOWN() if GET_KNOWN else None
     items, covered = [], 0
     for src, host, ident, r, hf, idf, extra in groups:
@@ -521,7 +527,7 @@ def check_noise_regex(rx, ref_templates, all_findings, must_keep=()):
     for can in _CANARIES:
         if c.search(can):
             return "matches generic error text (too broad)"
-    hit = aiops.must_keep_conflict(rx, must_keep)
+    hit = knownrules.must_keep_conflict(rx, must_keep)
     if hit:
         return f"matches a must_keep line (critical events are never suppressed): {hit[:80]}"
     hit = [t for t in ref_templates if c.search(t)]   # a sablon ALAKJARA kell illeszkedni (a szamok <N>): a novelty-leletet csak igy nyeli el a szabaly
@@ -563,7 +569,7 @@ def noise_scan(rx, ref_texts, hours=NOISE_SCAN_HOURS, now=None):
     if not idents:
         return None
     c = re.compile(rx)
-    now = now or aiops.utcnow()
+    now = now or core.utcnow()
     t_from = now - aiops.dt.timedelta(hours=hours)
     vals = ", ".join('"' + i + '"' for i in idents)
     rows, truncated = [], False
@@ -576,7 +582,7 @@ def noise_scan(rx, ref_texts, hours=NOISE_SCAN_HOURS, now=None):
     coll = sorted((r for r in matched if f"{r['host']} | {r['ident']} | {r['tmpl']}" not in refset), key=lambda r: -r["hits"])
     return {"hours": hours, "lines": sum(r["hits"] for r in matched), "templates": len(matched), "hosts": len({r["host"] for r in matched}),
             "refs": len(ref_texts), "refs_matched": sum(1 for t in ref_texts if _tmatch(c, str(t))),
-            "collateral": [{"text": aiops.cut(f"{r['host']} | {r['ident']} | {r['tmpl']}", 200), "hits": r["hits"], "level": r["level"]} for r in coll[:5]],
+            "collateral": [{"text": prefilter.cut(f"{r['host']} | {r['ident']} | {r['tmpl']}", 200), "hits": r["hits"], "level": r["level"]} for r in coll[:5]],
             "collateral_templates": len(coll), "collateral_lines": sum(r["hits"] for r in coll), "truncated": truncated}
 
 
@@ -606,7 +612,7 @@ def scan_text(sc):
 # ---------------------------------------------------------------- modell-kimenet ellenorzese
 
 def _finding(f, task):
-    sev = f.get("severity") if f.get("severity") in aiops.SEVERITIES else "info"
+    sev = f.get("severity") if f.get("severity") in core.SEVERITIES else "info"
     refs = [str(r)[:80] for r in f.get("refs", []) if isinstance(r, (str, int))][:10] if isinstance(f.get("refs"), list) else []
     return {"task": task, "severity": sev, "title": str(f.get("title", ""))[:200], "detail": str(f.get("detail", ""))[:1000],
             "refs": refs, "regex": str(f.get("regex", ""))[:200] if isinstance(f.get("regex", ""), str) else "",
@@ -735,7 +741,7 @@ class MockModel:
 
 def fit_input(obj, system):
     """A bemenet a kontextusba illesztese: a hosszu listak felezese, amig belefer. -> redaktalt JSON szoveg."""
-    limit = max(1000, aiops.CFG["SUPERVISOR_NUM_CTX"] - 2500)
+    limit = max(1000, core.CFG["SUPERVISOR_NUM_CTX"] - 2500)
     obj = json.loads(json.dumps(obj))
     text = json.dumps(redact_obj(obj), ensure_ascii=False)
     while est_tokens(system, text) > limit:
@@ -776,8 +782,8 @@ def make_proposals(store, findings, now=None):
     a supervisor semmit nem alkalmaz. Dedup (ujrabeadas nincs: fuggo / jovahagyott / 30 napon belul elutasitott ugyanaz), kvota (futas, nap, fuggo).
     -> (letrehozott [{id, key, title}], kihagyott [{title, reason}])"""
     import runtime   # kesve: a runtime a settings-en at a supervisort is eleri
-    now = now or aiops.utcnow()
-    cfg = aiops.CFG
+    now = now or core.utcnow()
+    cfg = core.CFG
     mine = [p for p in store.proposals(None, 500) if p["author"] == PROPOSAL_AUTHOR]
     today = _day(now)
     made_today = sum(1 for p in mine if str(p["ts"]).startswith(today))
@@ -794,8 +800,9 @@ def make_proposals(store, findings, now=None):
             if t is None or (now - t).days < REJECTED_COOLDOWN_DAYS:
                 blocked.add(m.group(1))
     # a coverage_gap (hianyzo riasztas) erosebb, mint a zaj-javaslat
-    cands = sorted((f for f in findings if f["task"] in ("coverage_gap", "noise")), key=lambda f: (f["task"] != "coverage_gap", aiops.SEVERITIES.index(f["severity"]) if f["severity"] in aiops.SEVERITIES else 9))
-    created, skipped = [], []
+    cands = sorted((f for f in findings if f["task"] in ("coverage_gap", "noise")), key=lambda f: (f["task"] != "coverage_gap", core.SEVERITIES.index(f["severity"]) if f["severity"] in core.SEVERITIES else 9))
+    created: list = []
+    skipped: list = []
     for f in cands:
         title = f["title"][:120]
         if len(created) >= cfg["SUPERVISOR_MAX_PROPOSALS_PER_RUN"]:
@@ -848,7 +855,7 @@ def make_proposals(store, findings, now=None):
 
 
 def _enabled_tasks():
-    t = aiops.CFG.get("SUPERVISOR_TASKS") or DEFAULT_TASKS
+    t = core.CFG.get("SUPERVISOR_TASKS") or DEFAULT_TASKS
     return [x for x in TASKS if x in t]
 
 
@@ -869,7 +876,8 @@ def _save_seen(store, refs):
 
 def _run_task(name, store, snap, model, now):
     """Egy feladat. -> (riport-resz, tokenek). ModelError-t dob, ha a modell hibas."""
-    ctx, inp = {}, None
+    ctx: dict = {}
+    inp: dict | None = None
     if name == "overview":
         inp = dict(snap, task="overview")
     elif name == "noise":
@@ -891,6 +899,8 @@ def _run_task(name, store, snap, model, now):
         except (OSError, ValueError, http.client.HTTPException) as e:
             raise ModelError(f"log data unavailable ({type(e).__name__})")
         ctx = {"refs": refs, "rule_ids": {r.get("id") for r in rls}}
+    if inp is None:
+        raise ModelError(f"unknown task {name!r}")
     n_items = len(inp.get("items", inp.get("alerts", [])))
     if name != "overview" and not inp["items"]:
         return {"summary": "", "findings": [], "rejected": []}, 0, 0
@@ -910,18 +920,21 @@ def _run_task(name, store, snap, model, now):
 
 def run_once(store, now=None, model=None):
     """Egy supervisor-futas (az engedelyezett feladatok sorban). -> a futas azonositoja, vagy None ('off' modban nincs futas, nincs modellhivas)."""
-    if aiops.CFG["SUPERVISOR_MODE"] == "off":
+    if core.CFG["SUPERVISOR_MODE"] == "off":
         return None
     if not RUN_LOCK.acquire(blocking=False):
         return None
     t0 = time.monotonic()
     try:
         STATE["running"] = True
-        now = now or aiops.utcnow()
-        store.nov_set_meta("sup_last", aiops.iso(now))
+        now = now or core.utcnow()
+        store.nov_set_meta("sup_last", core.iso(now))
         snap = snapshot(store, now)
         total_tokens, model_name = 0, "-"
-        summaries, findings, rejected, tasks = [], [], [], {}
+        summaries: list = []
+        findings: list = []
+        rejected: list = []
+        tasks: dict[str, dict[str, Any]] = {}
         m, merr = model, None
         if m is None:
             try:
@@ -950,7 +963,7 @@ def run_once(store, now=None, model=None):
                 tasks[name] = {"status": "ok", "items": n_items, "tokens": tok, "findings": len(part["findings"]), "rejected": len(part["rejected"])}
             except ModelError as e:
                 tasks[name] = {"status": "error", "error": str(e)[:200]}
-                aiops.log(f"supervisor: {name}: {e}", key=("sup_err", name), event="supervisor.task.failed", level="warning", task=name)
+                core.log(f"supervisor: {name}: {e}", key=("sup_err", name), event="supervisor.task.failed", level="warning", task=name)
         sts = {t["status"] for t in tasks.values()}
         status = "error" if sts == {"error"} else "ok" if sts <= {"ok"} else "budget" if sts <= {"ok", "budget"} else "partial"
         if not tasks:
@@ -961,17 +974,17 @@ def run_once(store, now=None, model=None):
         if errs:
             summary = (summary + " Errors: " + "; ".join(errs)).strip()
         report = redact_obj({"summary": summary[:1500], "findings": findings[:MAX_TOTAL_FINDINGS], "rejected": rejected[:MAX_TOTAL_FINDINGS], "tasks": tasks})
-        if aiops.CFG["SUPERVISOR_MODE"] == "propose" and status in ("ok", "partial", "budget"):
+        if core.CFG["SUPERVISOR_MODE"] == "propose" and status in ("ok", "partial", "budget"):
             try:
                 made, skipped = make_proposals(store, findings[:MAX_TOTAL_FINDINGS], now)   # a SZURETLEN, validalt talalatokbol (a titokszuro pl. egy hosszu detektor-id-t is lecserelne)
             except Exception as e:  # noqa: BLE001 - a javaslat-beadas hibaja ne vesse el a jelentest
                 made, skipped = [], [{"title": "-", "reason": f"proposal step failed: {type(e).__name__}"}]
-                aiops.log(f"supervisor: filing proposals failed: {type(e).__name__}: {e}", key="sup_prop", event="supervisor.proposals.failed", level="error",
+                core.log(f"supervisor: filing proposals failed: {type(e).__name__}: {e}", key="sup_prop", event="supervisor.proposals.failed", level="error",
                           error=type(e).__name__)
             report["proposals"], report["proposals_skipped"] = made, skipped
             if made:
                 report["summary"] = (report["summary"] + f" Filed {len(made)} proposal(s) for approval.").strip()[:1500]
-        rid = store.sup_add_run(aiops.CFG["SUPERVISOR_MODE"], model_name, status, time.monotonic() - t0, total_tokens, report)
+        rid = store.sup_add_run(core.CFG["SUPERVISOR_MODE"], model_name, status, time.monotonic() - t0, total_tokens, report)
         store.audit("supervisor", "run", f"run #{rid} status={status} model={model_name} tokens={total_tokens} findings={len(report['findings'])} rejected={len(report['rejected'])} proposals={len(report.get('proposals', []))}")
         return rid
     finally:
@@ -986,12 +999,12 @@ def _due(store, now=None):
         t = aiops.dt.datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=aiops.dt.timezone.utc)
     except ValueError:
         return True
-    return ((now or aiops.utcnow()) - t).total_seconds() >= aiops.CFG["SUPERVISOR_INTERVAL_MIN"] * 60
+    return ((now or core.utcnow()) - t).total_seconds() >= core.CFG["SUPERVISOR_INTERVAL_MIN"] * 60
 
 
 def request_run():
     """A konzol 'Run now' parancsa. -> False, ha a supervisor ki van kapcsolva."""
-    if aiops.CFG["SUPERVISOR_MODE"] == "off":
+    if core.CFG["SUPERVISOR_MODE"] == "off":
         return False
     RUN_NOW.set()
     return True
@@ -1001,29 +1014,29 @@ def run_loop(store):
     """A sajat szal ciklusa (a service_loop inditja). 'off' modban csak vár, modellt nem hiv. Leall: lifecycle.stop_all()."""
     while not lifecycle.stopping():
         try:
-            if aiops.CFG["SUPERVISOR_MODE"] == "off":
+            if core.CFG["SUPERVISOR_MODE"] == "off":
                 RUN_NOW.clear()
             elif RUN_NOW.is_set() or _due(store):
                 RUN_NOW.clear()
                 run_once(store)
         except Exception as e:  # noqa: BLE001 - a supervisor hibaja sosem erinti a triazst
-            aiops.log(f"supervisor loop error: {type(e).__name__}: {e}", key="sup_loop", event="supervisor.loop.error", level="error", error=type(e).__name__)
+            core.log(f"supervisor loop error: {type(e).__name__}: {e}", key="sup_loop", event="supervisor.loop.error", level="error", error=type(e).__name__)
         RUN_NOW.wait(30)
 
 
 def status(store, now=None):
     """A konzol allapotlapja: beallitasok (kulcs nelkul), futasi allapot, koltsegkeret."""
-    now = now or aiops.utcnow()
-    c = aiops.CFG
+    now = now or core.utcnow()
+    c = core.CFG
     runs = store.sup_runs(1, with_report=False)
     nxt = ""
     if c["SUPERVISOR_MODE"] != "off":
         last = store.nov_meta("sup_last", "")
         try:
             t = aiops.dt.datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=aiops.dt.timezone.utc) + aiops.dt.timedelta(minutes=c["SUPERVISOR_INTERVAL_MIN"])
-            nxt = aiops.iso(max(t, now))
+            nxt = core.iso(max(t, now))
         except ValueError:
-            nxt = aiops.iso(now)
+            nxt = core.iso(now)
     return {"mode": c["SUPERVISOR_MODE"], "api": c["SUPERVISOR_API"], "model": c["SUPERVISOR_MODEL"] or "-",
             "endpoint_configured": bool(c["SUPERVISOR_URL"]), "key_configured": bool(c["SUPERVISOR_KEY"]),
             "interval_min": c["SUPERVISOR_INTERVAL_MIN"], "running": STATE["running"], "last_run": runs[0] if runs else None,

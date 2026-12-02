@@ -45,7 +45,7 @@ _CHILD = (
     "    for p in P + own + extra:\n"
     "        c.search(p)\n"
 )
-_OK = set()          # mar bizonyitottan gyors regexek (nem futtatjuk ujra)
+_OK: set = set()     # mar bizonyitottan gyors regexek (nem futtatjuk ujra)
 _LOCK = threading.Lock()
 _UNBOUNDED = 32      # ennel nagyobb felso hatar 'korlatlannak' szamit
 _REPEATS = {_c.MAX_REPEAT, _c.MIN_REPEAT}

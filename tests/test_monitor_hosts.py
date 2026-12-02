@@ -10,7 +10,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 os.environ.setdefault("KNOWN_FILE", os.path.join(HERE, "fixtures", "known.json"))
 
-import aiops  # noqa: E402
+import guards  # noqa: E402
+import jobs  # noqa: E402
 import topology  # noqa: E402
 
 TOPO = topology.Topology({"assets": [
@@ -44,12 +45,12 @@ def iss(title, hosts, ev="Uptime Kuma logs show the monitor failing", cause="c")
 
 
 def run(issues, rows=(), raw=RAW, topo=TOPO):
-    return aiops.guard_monitor_hosts(issues, list(rows), raw, topo)
+    return guards.guard_monitor_hosts(issues, list(rows), raw, topo)
 
 
 class Targets(IsolatedTestCase):
     def test_alias_ip_container_and_hook(self):
-        tg, own = aiops.kuma_targets(RAW, TOPO)
+        tg, own = guards.kuma_targets(RAW, TOPO)
         d = dict(tg)
         self.assertEqual(d["gamesrvcs"], "gamebox")        # alias, <N> nelkul
         self.assertEqual(d["homeassistant"], "ha")         # a nev nem talal: az uzenet elso IP-je
@@ -60,11 +61,11 @@ class Targets(IsolatedTestCase):
 
     def test_kuma_own_host_never_target(self):
         raw = {"c": [{"appname": "kuma", "_msg": "[Pinger] [Down] From 192.0.2.2 icmp_seq=1 Destination Host Unreachable"}]}
-        self.assertEqual(aiops.kuma_targets(raw, TOPO)[0], [])
+        self.assertEqual(guards.kuma_targets(raw, TOPO)[0], [])
 
     def test_no_topology_or_events(self):
-        self.assertEqual(aiops.kuma_targets(RAW, None)[0], [])
-        self.assertEqual(aiops.kuma_targets({}, TOPO)[0], [])
+        self.assertEqual(guards.kuma_targets(RAW, None)[0], [])
+        self.assertEqual(guards.kuma_targets({}, TOPO)[0], [])
 
 
 class GuardMonitorHosts(IsolatedTestCase):
@@ -115,7 +116,7 @@ class TuyaSymptom(IsolatedTestCase):
     def basis(self, q):
         i = iss("Tuya", ["ha"])
         i["cause_quote"] = q
-        return aiops.guard_cause([i], self.U)[0][0]["cause_basis"]
+        return guards.guard_cause([i], self.U)[0][0]["cause_basis"]
 
     def test_refresh_failed_is_symptom(self):
         self.assertEqual(self.basis("Failed to refresh device state for LED-12mPC. Device reported erro..."), "symptom")
@@ -125,7 +126,7 @@ class TuyaSymptom(IsolatedTestCase):
         u = "ha | tuya_local | 4x | Failed to refresh device state for LED-<N>mPC: Connection timed out\n"
         i = iss("Tuya", ["ha"])
         i["cause_quote"] = "Failed to refresh device state for LED-12mPC: Connection timed out"
-        self.assertEqual(aiops.guard_cause([i], u)[0][0]["cause_basis"], "log")
+        self.assertEqual(guards.guard_cause([i], u)[0][0]["cause_basis"], "log")
 
 
 class AlertTextSymptom(IsolatedTestCase):
@@ -133,13 +134,13 @@ class AlertTextSymptom(IsolatedTestCase):
         u = "== Kuma and alert events:\n[FIRING] KumaMonitorDown x1 Uptime Kuma: Speaker-Bedroom LE ALLT\n"
         i = iss("Speaker down", [])
         i["cause_quote"] = "[FIRING] KumaMonitorDown x1 Uptime Kuma: Speaker-Bedroom LE ALLT"
-        self.assertEqual(aiops.guard_cause([i], u)[0][0]["cause_basis"], "symptom")
+        self.assertEqual(guards.guard_cause([i], u)[0][0]["cause_basis"], "symptom")
 
 
 class Wiring(IsolatedTestCase):
     def test_run_job_calls_guard(self):
         import inspect
-        self.assertIn("guard_monitor_hosts(issues, rows, raw, TOPOLOGY)", inspect.getsource(aiops._run_job))   # run_job is the measuring wrapper (P1/4)
+        self.assertIn("guard_monitor_hosts(issues, rows, raw, core.TOPOLOGY)", inspect.getsource(jobs._run_job))   # run_job is the measuring wrapper (P1/4)
 
 
 if __name__ == "__main__":

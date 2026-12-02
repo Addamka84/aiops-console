@@ -8,6 +8,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("STATE_FILE", os.path.join(os.environ.get("TEMP", "/tmp"), "aiops-test-state.json"))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import aiops  # noqa: E402
+import knownrules  # noqa: E402
+import guards  # noqa: E402
+import jobs  # noqa: E402
+import alertev  # noqa: E402
+import llm  # noqa: E402
+import prefilter  # noqa: E402
+import vlogs  # noqa: E402
+import core  # noqa: E402
 import correlation  # noqa: E402
 import topology  # noqa: E402
 
@@ -88,18 +96,18 @@ class CorrelationTests(IsolatedTestCase):
 
 class WiringTests(IsolatedTestCase):
     def setUp(self):
-        self.saved = (aiops.TOPOLOGY, dict(aiops.CFG))
-        aiops.TOPOLOGY = topology.Topology(DOC)
-        aiops.CFG.update({"CORRELATE_MODE": "on", "CORRELATE_SETTLE_S": 90, "CORRELATE_WINDOW_MIN": 10})
+        self.saved = (core.TOPOLOGY, dict(core.CFG))
+        core.TOPOLOGY = topology.Topology(DOC)
+        core.CFG.update({"CORRELATE_MODE": "on", "CORRELATE_SETTLE_S": 90, "CORRELATE_WINDOW_MIN": 10})
         self.state = {"pending": [], "recent_alert_keys": {}, "incident_times": [], "alert_items": []}
 
     def tearDown(self):
-        aiops.TOPOLOGY = self.saved[0]
-        aiops.CFG.clear()
-        aiops.CFG.update(self.saved[1])
+        core.TOPOLOGY = self.saved[0]
+        core.CFG.clear()
+        core.CFG.update(self.saved[1])
 
     def test_related_alerts_become_one_incident_after_the_settle_window(self):
-        now = aiops.utcnow()
+        now = core.utcnow()
         aiops.queue_alert(self.state, now, "NFS|", "NFS server 192.0.2.172 not responding", [])
         aiops.queue_alert(self.state, now, "Plex|", "plex flood on homesrv3 / plex", [{"alertname": "ContainerLogFlood", "host": "homesrv3", "appname": "plex"}])
         aiops.queue_alert(self.state, now, "Backup|", "backup to homenas2 failed", [])
@@ -118,7 +126,7 @@ class WiringTests(IsolatedTestCase):
         self.assertEqual(len(self.state["incident_times"]), 1)           # one incident, not three
 
     def test_unrelated_alerts_stay_separate_incidents(self):
-        now = aiops.utcnow()
+        now = core.utcnow()
         aiops.queue_alert(self.state, now, "NFS|", "NFS server 192.0.2.172 not responding", [])
         aiops.queue_alert(self.state, now, "HA|", "integration1 failed", [])
         for it in self.state["alert_items"]:
@@ -127,7 +135,7 @@ class WiringTests(IsolatedTestCase):
         self.assertEqual(len(self.state["pending"]), 2)
 
     def test_a_steady_stream_does_not_postpone_the_incident_for_ever(self):
-        now = aiops.utcnow()
+        now = core.utcnow()
         aiops.queue_alert(self.state, now, "NFS|", "NFS server 192.0.2.172 not responding", [])
         self.state["alert_items"][0]["ts"] -= 4 * 90 + 1                  # waiting for 4 settle windows
         aiops.queue_alert(self.state, now, "Plex|", "plex errors homesrv3", [])    # a fresh related alert keeps arriving
@@ -135,18 +143,18 @@ class WiringTests(IsolatedTestCase):
         self.assertEqual(len(self.state["pending"]), 1)
 
     def test_mode_off_and_missing_topology_create_jobs_immediately(self):
-        now = aiops.utcnow()
-        aiops.CFG["CORRELATE_MODE"] = "off"
+        now = core.utcnow()
+        core.CFG["CORRELATE_MODE"] = "off"
         aiops.queue_alert(self.state, now, "A|", "x homenas2", [])
         self.assertEqual((len(self.state["pending"]), self.state["alert_items"]), (1, []))
-        aiops.CFG["CORRELATE_MODE"] = "on"
-        aiops.TOPOLOGY = None
+        core.CFG["CORRELATE_MODE"] = "on"
+        core.TOPOLOGY = None
         aiops.queue_alert(self.state, now, "B|", "y", [])
         self.assertEqual(len(self.state["pending"]), 2)
         self.assertEqual(self.state["pending"][1]["items"][0]["text"], "y")
 
     def test_alert_labels_resolve_to_cis_and_items_carry_no_detector(self):
-        now = aiops.utcnow()
+        now = core.utcnow()
         aiops.queue_alert(self.state, now, "NFS|", "NFS not responding", [{"alertname": "NFSServerNotResponding", "_HOSTNAME": "homesrv3"}])
         self.assertEqual(self.state["alert_items"][0]["cis"], ["homesrv3"])
         self.assertIsNone(self.state["alert_items"][0]["detector"])
@@ -154,16 +162,16 @@ class WiringTests(IsolatedTestCase):
 
 class EvidenceAggregationTests(IsolatedTestCase):
     def setUp(self):
-        self.saved = aiops.item_evidence
+        self.saved = alertev.item_evidence
 
     def tearDown(self):
-        aiops.item_evidence = self.saved
+        alertev.item_evidence = self.saved
 
     def run_with(self, results):
         it = iter(results)
-        aiops.item_evidence = lambda item, known, a, b: next(it)
+        alertev.item_evidence = lambda item, known, a, b: next(it)
         job = {"items": [{"text": str(i)} for i in range(len(results))]}
-        return aiops.alert_evidence(job, None, None, None)
+        return alertev.alert_evidence(job, None, None, None)
 
     def test_all_noise_skips_but_one_unknown_item_does_not(self):
         noise = {"kept": [], "suppressed": 4, "total": 4}
@@ -175,27 +183,27 @@ class EvidenceAggregationTests(IsolatedTestCase):
         self.assertEqual((r["kept"], r["suppressed"], r["total"]), (["a", "b"], 1, 3))
 
     def test_a_job_without_items_behaves_as_before(self):
-        aiops.item_evidence = lambda item, known, a, b: {"kept": ["x"], "suppressed": 0, "total": 1} if item.get("alert_text") == "t" else None
-        self.assertEqual(aiops.alert_evidence({"alert_text": "t"}, None, None, None)["kept"], ["x"])
+        alertev.item_evidence = lambda item, known, a, b: {"kept": ["x"], "suppressed": 0, "total": 1} if item.get("alert_text") == "t" else None
+        self.assertEqual(alertev.alert_evidence({"alert_text": "t"}, None, None, None)["kept"], ["x"])
 
 
 class GroundingTests(IsolatedTestCase):
     def test_names_missing_from_the_input_are_removed_but_the_issue_stays(self):
         issues = [{"title": "t", "hosts": ["homesrv3", "ghost-server"], "severity": "high"}, {"title": "u", "hosts": []}]
-        out, removed = aiops.ground_issues(issues, "alerts about HOMESRV3 and plex")
+        out, removed = guards.ground_issues(issues, "alerts about HOMESRV3 and plex")
         self.assertEqual((out[0]["hosts"], removed, out[0]["title"]), (["homesrv3"], 1, "t"))
         self.assertEqual(out[1]["hosts"], [])
 
 
 class RunJobInputTests(IsolatedTestCase):
     def test_the_model_sees_the_related_alerts_and_the_hypothesis(self):
-        saved = (aiops.TOPOLOGY, aiops.collect, aiops.review_stats, aiops.ollama_chat, aiops.vl_query, aiops.vl_insert, aiops.build_input)
+        saved = (core.TOPOLOGY, prefilter.collect, alertev.review_stats, llm.ollama_chat, vlogs.vl_query, vlogs.vl_insert, prefilter.build_input)
         seen = {}
-        aiops.TOPOLOGY = topology.Topology(DOC)
-        aiops.collect = lambda a, b: {"a": [], "b": [], "c": [], "e": [], "d": []}
-        aiops.review_stats = lambda *a, **k: {}
-        aiops.vl_query = lambda q, timeout=None: []
-        aiops.vl_insert = lambda ev, timeout=None: None
+        core.TOPOLOGY = topology.Topology(DOC)
+        prefilter.collect = lambda a, b: {"a": [], "b": [], "c": [], "e": [], "d": []}
+        alertev.review_stats = lambda *a, **k: {}
+        vlogs.vl_query = lambda q, timeout=None: []
+        vlogs.vl_insert = lambda ev, timeout=None: None
 
         def spy(known, a, b, extra_lines=None, raw=None):
             seen["extra"] = list(extra_lines or [])
@@ -206,7 +214,7 @@ class RunJobInputTests(IsolatedTestCase):
             return {"message": {"content": '{"summary":"s","all_clear":false,"issues":[{"id":"i","title":"NAS down","severity":"high","status":"new",'
                                            '"known_issue":false,"hosts":["homenas2","made-up-host"],"evidence":"e","likely_cause":"c","suggested_action":"a"}]}'},
                     "prompt_eval_count": 1, "eval_count": 1}
-        aiops.build_input, aiops.ollama_chat = spy, fake_chat
+        prefilter.build_input, llm.ollama_chat = spy, fake_chat
 
         class Pool:
             def pick(self):
@@ -222,9 +230,9 @@ class RunJobInputTests(IsolatedTestCase):
                "items": [{"text": i["text"], "alert_labels": [], "detector": None} for i in items],
                "window_from": "2026-11-16T00:00:00Z", "window_to": "2026-11-16T01:00:00Z"}
         try:
-            res = aiops.run_job(job, aiops.Known(data={"noise": [], "known_issues": [], "context": []}), Pool())
+            res = jobs.run_job(job, knownrules.Known(data={"noise": [], "known_issues": [], "context": []}), Pool())
         finally:
-            (aiops.TOPOLOGY, aiops.collect, aiops.review_stats, aiops.ollama_chat, aiops.vl_query, aiops.vl_insert, aiops.build_input) = saved
+            (core.TOPOLOGY, prefilter.collect, alertev.review_stats, llm.ollama_chat, vlogs.vl_query, vlogs.vl_insert, prefilter.build_input) = saved
         self.assertEqual(res, "done")
         text = "\n".join(seen["extra"])
         self.assertIn("Related alerts grouped into this incident (2 more)", text)

@@ -5,8 +5,11 @@ a Supervisor szabalyvazlatainak visszateszje es a szabaly-ellenorzes ne fuggjon 
 """
 import datetime as dt
 import re
+from typing import Any
 
-import aiops
+import prefilter
+import core
+import vlogs
 
 FIELD_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,39}$")
 
@@ -59,10 +62,10 @@ def group_filter(group):
 def evidence_rows(query, group, t_from, t_to, limit=8):
     """A szuro (csoportra szukitett) sorai az ablakban: [{host, ident, msg, hits}], a leggyakoribb sablonok elol."""
     gf = group_filter(group)
-    q = (f"_time:[{aiops.iso(t_from)}, {aiops.iso(t_to)}] ({query}) {gf} | collapse_nums | "
+    q = (f"_time:[{core.iso(t_from)}, {core.iso(t_to)}] ({query}) {gf} | collapse_nums | "
          f"stats by (host, appname, _HOSTNAME, SYSLOG_IDENTIFIER, _msg) count() as hits | sort by (hits desc) | limit {int(limit)}")
     out = []
-    for r in aiops.vl_query(q, timeout=60):
+    for r in vlogs.vl_query(q, timeout=60):
         try:
             n = int(r.get("hits", 0) or 0)
         except ValueError:
@@ -81,18 +84,18 @@ def backtest(spec, hours, now=None):
     """Egy szuro hatasa a mult `hours` orajara (nem atfedo `window_min` perces vedrek; az elo kiertekeles csuszo ablak, ez kozelito).
     spec: {query, mode (count|absent), threshold, window_min, cooldown_min, group_by}.
     -> {"hours", "window_min", "events": [{time, group, hits, fires}], "firings": n, "total": n, "samples": [{msg, hits}], "buckets"}"""
-    d = {"mode": "count", "threshold": 1, "window_min": 60, "cooldown_min": 1440, "group_by": []}
+    d: dict[str, Any] = {"mode": "count", "threshold": 1, "window_min": 60, "cooldown_min": 1440, "group_by": []}
     d.update(spec)
     err = check_query(d["query"])
     if err:
         raise ValueError(err)
-    now = now or aiops.utcnow()
+    now = now or core.utcnow()
     t_to = now
     t_from = now - dt.timedelta(hours=hours)
     step = f"{d['window_min']}m"
     step_s = d["window_min"] * 60
-    res = aiops.vl_stats_range(stats_query(d["query"], d["group_by"], ""), t_from, t_to, step, timeout=90)
-    series = {}   # (csoport-kulcs) -> {bucket_ts: hits}
+    res = vlogs.vl_stats_range(stats_query(d["query"], d["group_by"], ""), t_from, t_to, step, timeout=90)
+    series: dict[tuple, dict[int, int]] = {}   # (csoport-kulcs) -> {bucket_ts: hits}
     for s in res:
         key = tuple(str(s["metric"].get(k, "")) for k in d["group_by"])
         for ts, v in s["values"]:
@@ -101,7 +104,8 @@ def backtest(spec, hours, now=None):
     last_ts = int(t_to.timestamp()) // step_s * step_s
     all_buckets = list(range(first_ts, last_ts, step_s))  # a folyamatban levo (utolso) vedrot kihagyjuk
     cool = d["cooldown_min"] * 60
-    events, total = [], 0
+    events: list[dict[str, Any]] = []
+    total = 0
     if d["mode"] == "absent":
         have = {ts for s in series.values() for ts in s}
         total = sum(s_v for s in series.values() for s_v in s.values())
@@ -113,26 +117,26 @@ def backtest(spec, hours, now=None):
             fires = last_fire is None or ts - last_fire >= cool
             if fires:
                 last_fire = ts
-            events.append({"time": aiops.iso(dt.datetime.fromtimestamp(ts, dt.timezone.utc)), "group": {}, "hits": 0, "fires": fires})
+            events.append({"time": core.iso(dt.datetime.fromtimestamp(ts, dt.timezone.utc)), "group": {}, "hits": 0, "fires": fires})
         if total == 0 and not have:
             events = []  # ha az egesz idoszakban semmi sem egyezik, az nem 'elhallgatas', hanem rossz szuro: az osszefoglalo jelzi
     else:
-        last_fire = {}
+        last_by: dict[tuple, int] = {}
         for key, pts in series.items():
             total += sum(pts.values())
             group = dict(zip(d["group_by"], key))
             for ts in sorted(pts):
                 if ts >= last_ts or pts[ts] < d["threshold"]:
                     continue
-                fires = key not in last_fire or ts - last_fire[key] >= cool
+                fires = key not in last_by or ts - last_by[key] >= cool
                 if fires:
-                    last_fire[key] = ts
-                events.append({"time": aiops.iso(dt.datetime.fromtimestamp(ts, dt.timezone.utc)), "group": group, "hits": pts[ts], "fires": fires})
+                    last_by[key] = ts
+                events.append({"time": core.iso(dt.datetime.fromtimestamp(ts, dt.timezone.utc)), "group": group, "hits": pts[ts], "fires": fires})
         events.sort(key=lambda e: e["time"])
     samples = []
     try:
-        for r in aiops.vl_query(f"_time:{int(hours)}h ({d['query']}) | collapse_nums | stats by (_msg) count() as hits | sort by (hits desc) | limit 5", timeout=60):
-            samples.append({"msg": aiops.cut(str(r.get("_msg", "")), 240), "hits": int(r.get("hits", 0) or 0)})
+        for r in vlogs.vl_query(f"_time:{int(hours)}h ({d['query']}) | collapse_nums | stats by (_msg) count() as hits | sort by (hits desc) | limit 5", timeout=60):
+            samples.append({"msg": prefilter.cut(str(r.get("_msg", "")), 240), "hits": int(r.get("hits", 0) or 0)})
     except (OSError, ValueError):
         pass
     return {"hours": hours, "window_min": d["window_min"], "mode": d["mode"], "buckets": len(all_buckets), "total": total,

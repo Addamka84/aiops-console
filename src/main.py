@@ -9,6 +9,7 @@ import os
 import sys
 
 import aiops
+import core
 import console
 import lifecycle
 import runtime
@@ -26,7 +27,7 @@ def main():
     os.makedirs(data_dir, exist_ok=True)
     rt = runtime.Runtime(Store(os.path.join(data_dir, "console.db")))
     if rt.store.schema_warning:
-        aiops.log(f"console database: {rt.store.schema_warning}", event="db.schema.newer", level="warning", schema_version=rt.store.schema_version)
+        core.log(f"console database: {rt.store.schema_warning}", event="db.schema.newer", level="warning", schema_version=rt.store.schema_version)
     rt.store.on_audit = aiops.queue_audit       # minden audit-bejegyzes masolata a VictoriaLogsba (a fo ciklus kuldi, P1/6)
     rt.bootstrap()
 
@@ -38,13 +39,13 @@ def main():
     noisemodel.ADVISOR.attach(rt.store)
     lifecycle.start(aiops.service_loop, "aiops-worker", args=(rt.get_known, rt.store))
     try:
-        uvicorn.run(console.create_app(rt), host="0.0.0.0", port=aiops.CFG["STATUS_PORT"], log_level="warning", access_log=False,
-                    log_config=aiops.UVICORN_LOG_CONFIG)   # az uvicorn hibai is a konzol naplo-formatumaban (P1/5)
+        uvicorn.run(console.create_app(rt), host="0.0.0.0", port=core.CFG["STATUS_PORT"], log_level="warning", access_log=False,
+                    log_config=core.UVICORN_LOG_CONFIG)   # az uvicorn hibai is a konzol naplo-formatumaban (P1/5)
     finally:
         # Az uvicorn SIGTERM/SIGINT-re rendben leall; utana a hatterszalak is (legfeljebb 10 mp, a Docker stop alapertelmezett ideje alatt).
         left = lifecycle.stop_all(timeout=8)
         if left:
-            aiops.log(f"shutdown: threads still running: {', '.join(left)}", event="service.stop.threads_left", level="warning", threads=", ".join(left))
+            core.log(f"shutdown: threads still running: {', '.join(left)}", event="service.stop.threads_left", level="warning", threads=", ".join(left))
     return 0
 
 

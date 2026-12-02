@@ -31,7 +31,8 @@ def validate(doc):
         return errs + ["assets must be a list"]
     if len(assets) > MAX_ASSETS:
         errs.append(f"at most {MAX_ASSETS} assets")
-    ids, keys = set(), {}
+    ids: set = set()
+    keys: dict = {}
     for i, a in enumerate(assets):
         where = f"assets[{i}]"
         if not isinstance(a, dict):
@@ -101,12 +102,12 @@ class Topology:
         self.assets = {}
         for a in (doc or {}).get("assets", []):
             self.assets[a["id"]] = a
-        self.keys = {}  # kisbetus nev / alias / ip -> id
+        self.keys: dict = {}  # kisbetus nev / alias / ip -> id
         for aid, a in self.assets.items():
             for k in {aid, str(a.get("name", "")).strip().lower(), str(a.get("ip", "")).strip(), *[x.strip().lower() for x in a.get("aliases", [])]} - {""}:
                 self.keys.setdefault(k, aid)
-        self.up = {aid: [] for aid in self.assets}     # aid -> [(dep_id, type)]: mitol fugg
-        self.down = {aid: [] for aid in self.assets}   # aid -> [(user_id, type)]: mi fugg tole
+        self.up: dict[str, list] = {aid: [] for aid in self.assets}     # aid -> [(dep_id, type)]: mitol fugg
+        self.down: dict[str, list] = {aid: [] for aid in self.assets}   # aid -> [(user_id, type)]: mi fugg tole
         for aid, a in self.assets.items():
             edges = [(d["id"], d.get("type", "other")) for d in a.get("depends_on", [])]
             if a.get("runs_on"):
@@ -127,7 +128,7 @@ class Topology:
 
     def match(self, texts, limit=8):
         """Szovegekben (elsobbseg szerint rendezve) elofordulo eszkozok id-i, az elso elofordulas sorrendjeben."""
-        out = []
+        out: list = []
         if not self._rx:
             return out
         for t in texts:
@@ -178,7 +179,8 @@ class Topology:
                         if typ != "runtime":     # a futtato hostot felvesszuk, de annak sajat fuggosegeire nem terjeszkedunk (zaj lenne)
                             nxt.append(dep)
             frontier = nxt
-        lines, size = [], 0
+        lines: list = []
+        size = 0
         for n, aid in enumerate(order):
             ln = self._line(aid)
             if len(lines) >= max_lines or size + len(ln) > max_chars:

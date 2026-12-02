@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 os.environ["KNOWN_FILE"] = os.path.join(HERE, "fixtures", "known.json")
 sys.path.insert(0, os.path.join(HERE, "..", "demo"))
 
-import aiops  # noqa: E402
+import knownrules  # noqa: E402
+import alertev  # noqa: E402
 import topology  # noqa: E402
 import loader  # noqa: E402
 from evalkit import synth  # noqa: E402
@@ -63,7 +64,7 @@ class LoaderTests(IsolatedTestCase):
         self.assertEqual((r[1]["appname"], r[1]["alert_status"], r[1]["alert_root"]), ("alert", "firing", "esx-01"))
         lab = json.loads(r[1]["alerts"])[0]["labels"]
         self.assertEqual((lab["host"], lab["monitor"]), ("esx-01", "dynatrace"))
-        self.assertTrue(aiops.SAFE_LABEL.match(lab["alertname"]), lab["alertname"])        # a konzol labelszurojen atmegy
+        self.assertTrue(alertev.SAFE_LABEL.match(lab["alertname"]), lab["alertname"])        # a konzol labelszurojen atmegy
         self.assertEqual([x["pipeline"] for x in loader.records(info, 1.0)], ["syslog"])   # info/warning: nincs riasztas
         self.assertTrue(r[0]["_time"].endswith("Z") and "." in r[0]["_time"])
 
@@ -103,7 +104,7 @@ class LoaderTests(IsolatedTestCase):
         puts = {x[1].rsplit("/", 1)[1]: json.loads(x[3]) for x in Stub.log if x[0] == "PUT"}
         self.assertEqual(set(puts), {"topology", "known", "settings"})
         self.assertFalse(topology.validate(puts["topology"]["content"]))
-        self.assertFalse(aiops.validate_known(puts["known"]["content"]))
+        self.assertFalse(knownrules.validate_known(puts["known"]["content"]))
         self.assertTrue(all(x[2] == "Bearer " + "t" * 40 for x in Stub.log if x[0] == "PUT"))
         self.assertEqual(puts["settings"]["content"]["SUPERVISOR_API"], "mock")
         import settings

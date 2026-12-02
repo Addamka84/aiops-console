@@ -1,6 +1,6 @@
 """Common test base: every test starts from, and leaves behind, the same module-level state, and leaves no thread running.
 
-Why: the services keep state in module globals (aiops.CFG, rulesync._worker, ...) and start background threads. A test that
+Why: the services keep state in module globals (core.CFG, rulesync._worker, ...) and start background threads. A test that
 changed a global or left a thread behind could make a later test fail only sometimes (2026-11-27: a rules-sync worker of an
 earlier test wrote into that test's store while the next test was running).
 
@@ -11,6 +11,7 @@ What IsolatedTestCase does around each test (after the test's own tearDown and c
 Class-level state (setUpClass) is outside this scope: it is snapshotted as part of the first test's starting state.
 """
 import copy
+import os
 import queue
 import sys
 import threading
@@ -19,9 +20,17 @@ import unittest
 
 THREAD_GRACE_S = 5.0
 
+# Network guard (P1/7, step 0): unless a test sets its own, the log store and the model endpoints point to a port that refuses
+# at once. A call a test forgot to replace (e.g. after a function moved to another module) then fails fast and loudly
+# instead of reaching a real service or hanging. Must be set before the service modules are imported (this module is first).
+REFUSED = "http://127.0.0.1:9"
+os.environ.setdefault("VL_URL", REFUSED)
+os.environ.setdefault("OLLAMA_URLS", REFUSED)
+
 # module -> global names that tests (or the code under test) change. Only modules already imported are handled.
 WATCHED = {
-    "aiops": ("CFG", "TOPOLOGY", "DIGEST_EXTRAS", "STATUS", "POOL", "_CHECK", "AUDIT_OUT", "_AUDIT_ANCHOR", "RULES"),
+    "core": ("CFG", "TOPOLOGY", "RULES", "DIGEST_EXTRAS", "STATUS"),
+    "aiops": ("POOL", "_CHECK", "AUDIT_OUT", "_AUDIT_ANCHOR"),
     "metrics": ("SCHEMA",),
     "maintenance": ("_ACTIVE",),
     "novelty": ("STATE",),

@@ -1,17 +1,19 @@
 """Szerkesztheto beallitasok: specifikacio, ellenorzes, ervenyesites.
 
-A kornyezeti valtozok (aiops.ENV_CFG) az alapertekek; a konzolbol mentett felulirasok ezekre rakodnak ra.
+A kornyezeti valtozok (core.ENV_CFG) az alapertekek; a konzolbol mentett felulirasok ezekre rakodnak ra.
 Nem szerkesztheto az API-n at: VL_URL, VMALERT_URL, RULES_DIR (infrastruktura), HA_WEBHOOK_URL (titok; csak kornyezeti valtozo),
 STATE_FILE, KNOWN_FILE, STATUS_PORT, LOOP_S, VL_TIMEOUT.
 """
 import re
+from typing import Any
 
-import aiops
+import llm
+import core
 
 CHOICES_NOTIFY_DIGEST = ["always", "issues", "off"]
 
 # kulcs -> {type: int|str|choice|urls|hhmm, min, max, choices, desc}
-SPEC = {
+SPEC: dict[str, dict[str, Any]] = {
     "OLLAMA_URLS": {"type": "urls", "desc": "Model endpoints in priority order (first reachable one is used); http or https, no path."},
     "MODEL": {"type": "str", "desc": "Ollama model name."},
     "NUM_CTX": {"type": "int", "min": 1024, "max": 131072, "desc": "Context window (tokens)."},
@@ -28,7 +30,7 @@ SPEC = {
     "MAX_INCIDENTS_PER_HOUR": {"type": "int", "min": 0, "max": 60, "desc": "Incident triage cap per hour."},
     "DIGEST_JOB_TTL_S": {"type": "int", "min": 600, "max": 172800, "desc": "A queued digest is dropped after this long (s)."},
     "INCIDENT_JOB_TTL_S": {"type": "int", "min": 300, "max": 86400, "desc": "A queued incident is dropped after this long (s)."},
-    "NOTIFY_MIN_SEVERITY": {"type": "choice", "choices": aiops.SEVERITIES, "desc": "Incident notifications start from this severity."},
+    "NOTIFY_MIN_SEVERITY": {"type": "choice", "choices": core.SEVERITIES, "desc": "Incident notifications start from this severity."},
     "NOTIFY_DIGEST": {"type": "choice", "choices": CHOICES_NOTIFY_DIGEST, "desc": "Daily digest notification: always | issues (only if there are issues) | off."},
     "NOTIFY_TIMEOUT": {"type": "int", "min": 1, "max": 30, "desc": "Per-attempt notification timeout (s)."},
     "HEARTBEAT_S": {"type": "int", "min": 0, "max": 3600, "desc": "Heartbeat event interval (s); alert rules watch it. 0 = off."},
@@ -158,17 +160,17 @@ def validate(overrides):
     eff = effective(clean)
     if eff["BACKOFF_MIN"] > eff["BACKOFF_MAX"]:
         errs.append("BACKOFF_MIN must not exceed BACKOFF_MAX")
-    if aiops.CFG.get("ALLOWED_LLM_HOSTS"):      # engedelyezett-lista: a modell-vegpont csak ismert hosztra allithato (audit M7)
+    if core.CFG.get("ALLOWED_LLM_HOSTS"):      # engedelyezett-lista: a modell-vegpont csak ismert hosztra allithato (audit M7)
         for k in ("OLLAMA_URLS", "SUPERVISOR_URL"):
             urls = clean.get(k)
             for u in (urls if isinstance(urls, list) else [urls] if urls else []):
-                if not aiops.llm_host_allowed(u):
+                if not llm.llm_host_allowed(u):
                     errs.append(f"{k}: host of {u} is not in ALLOWED_LLM_HOSTS (environment variable)")
     return clean, errs
 
 
 def effective(overrides):
-    out = {k: aiops.ENV_CFG[k] for k in SPEC}
+    out = {k: core.ENV_CFG[k] for k in SPEC}
     out.update({k: v for k, v in (overrides or {}).items() if k in SPEC})
     return {k: (list(v) if isinstance(v, list) else v) for k, v in out.items()}
 
@@ -176,14 +178,14 @@ def effective(overrides):
 def apply(overrides):
     """Az ervenyes beallitasok beirasa a futo CFG-be (a hatterszal minden kovetkezo korben ezt latja)."""
     for k, v in effective(overrides).items():
-        aiops.CFG[k] = v
+        core.CFG[k] = v
 
 
 def describe():
     """A UI/API szamara: a beallitasok leirasa az alapertekekkel."""
     out = []
     for k, s in SPEC.items():
-        d = {"key": k, "type": s["type"], "desc": s["desc"], "default": aiops.ENV_CFG[k]}
+        d = {"key": k, "type": s["type"], "desc": s["desc"], "default": core.ENV_CFG[k]}
         for f in ("min", "max", "choices"):
             if f in s:
                 d[f] = s[f]

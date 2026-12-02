@@ -10,7 +10,8 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "demo"))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-import aiops  # noqa: E402
+import llm  # noqa: E402
+import core  # noqa: E402
 import mock_llm  # noqa: E402
 
 PROMPT = ("== Root-cause HYPOTHESIS computed from the topology (not a certainty): esx-02 (it explains 7 of 8 affected items, confidence 0.88).\n"
@@ -23,8 +24,8 @@ class MockLlmTests(IsolatedTestCase):
         self.assertEqual(set(a), {"summary", "all_clear", "issues"})
         self.assertFalse(a["all_clear"])
         i = a["issues"][0]
-        self.assertEqual(set(i), set(aiops.SCHEMA["properties"]["issues"]["items"]["required"]))
-        self.assertIn(i["severity"], aiops.SEVERITIES)
+        self.assertEqual(set(i), set(llm.SCHEMA["properties"]["issues"]["items"]["required"]))
+        self.assertIn(i["severity"], core.SEVERITIES)
         self.assertEqual(i["hosts"], ["esx-02"])
         self.assertIn("demo-model", i["evidence"])
         self.assertIn("12 downstream", i["evidence"])

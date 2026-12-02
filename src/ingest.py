@@ -14,6 +14,7 @@ A modul csak a standard könyvtárat használja, és nem importálja az aiops-ot
 """
 import datetime as dt
 import re
+from typing import Any
 
 LEVELS = ("debug", "info", "warning", "error", "critical")
 SOURCE_RX = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}$")
@@ -86,7 +87,7 @@ class Config:
     """Az érvényes konfig + a beépített alapok összefésülve (a konfig felülír). Üres / None dokumentum = csak az alapok."""
 
     def __init__(self, doc=None):
-        self.sources = {}
+        self.sources: dict[str, dict[str, Any]] = {}
         for name, s in DEFAULT_SOURCES.items():
             self.sources[name] = {"severity": {_key(k): v for k, v in s["severity"].items()}, "default": s.get("default", FALLBACK_LEVEL), "fields": {}}
         for name, s in ((doc or {}).get("sources") or {}).items():
@@ -113,7 +114,7 @@ def effective(doc=None):
             for n, s in sorted(Config(doc).sources.items())}
 
 
-ACTIVE = Config()   # a konzol runtime-ja cseréli a konfig változásakor (mint az aiops.TOPOLOGY)
+ACTIVE = Config()   # a konzol runtime-ja cseréli a konfig változásakor (mint az core.TOPOLOGY)
 
 
 def set_active(doc):

@@ -10,6 +10,7 @@ nem bizonyitek, ezert pl. ket kulonbozo HA-integracio hibaja nem vonodik ossze.
 A modell semmit nem dont ebben: csak megfogalmazza az eredmenyt (a bemenetben a gyokerok-jelolt hipotezisnek van jelolve).
 """
 from collections import defaultdict
+from typing import Any
 
 DEPTH = 3
 JOIN_TH = 0.55
@@ -169,8 +170,8 @@ def cluster(topo, items, window_s=600, hub_fanout=25):
                     hi += 1
                 if lo < hi:
                     union(ia, lb[lo])
-                    for k in range(max(lo, prev_r - 1), hi - 1):
-                        union(lb[k], lb[k + 1])
+                    for j in range(max(lo, prev_r - 1), hi - 1):
+                        union(lb[j], lb[j + 1])
                     prev_r = hi
     groups = defaultdict(list)
     for i in range(n):
@@ -185,12 +186,12 @@ def analyze(topo, items, hub_fanout=25):
         for c in it["cis"]:
             if c not in cis:
                 cis.append(c)
-    info = {"alerts": len(items), "cis": cis, "root": None, "confidence": 0.0, "alternatives": [], "suspected_dependency": None, "impacted": 0}
+    info: dict[str, Any] = {"alerts": len(items), "cis": cis, "root": None, "confidence": 0.0, "alternatives": [], "suspected_dependency": None, "impacted": 0}
     if not cis or not topo:
         return info
     cset = set(cis)
-    first = {}
-    count = defaultdict(int)
+    first: dict = {}
+    count: defaultdict = defaultdict(int)
     for it in items:
         for c in it["cis"]:
             first.setdefault(c, it["ts"])
@@ -207,7 +208,7 @@ def analyze(topo, items, hub_fanout=25):
         info["alternatives"] = [c for c in ranked[1:4] if explained(c) - 1 >= MIN_ROOT_DEPS]
     # kevesebb fuggo eszkoz: nincs gyokerok-hipotezis (2026-11-25: egy egyideju, ismert NAS-riasztas lett egy PulseAudio-hiba "gyokere", 1.0-s bizalommal)
     if info["confidence"] < 0.8 and len(tops) >= 2:
-        counts = defaultdict(int)
+        counts: defaultdict = defaultdict(int)
         for t in tops:
             for a in topo_up(topo, t):
                 if a not in cset and not _hub(topo, a, hub_fanout):

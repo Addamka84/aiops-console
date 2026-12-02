@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 os.environ.setdefault("KNOWN_FILE", os.path.join(HERE, "fixtures", "known.json"))
 
 import aiops  # noqa: E402
+import core  # noqa: E402
 import maintenance  # noqa: E402
 import topology  # noqa: E402
 
@@ -28,8 +29,8 @@ class OperatorRole(IsolatedTestCase):
         import runtime
         from fastapi.testclient import TestClient
         from store import Store
-        self.saved = aiops.TOPOLOGY
-        aiops.TOPOLOGY = TOPO
+        self.saved = core.TOPOLOGY
+        core.TOPOLOGY = TOPO
         self.rt = runtime.Runtime(Store())
         self.rt.bootstrap()
         self.c = TestClient(console.create_app(self.rt, tokens=dict(TOK)))
@@ -37,7 +38,7 @@ class OperatorRole(IsolatedTestCase):
             aiops.COMMANDS.get_nowait()
 
     def tearDown(self):
-        aiops.TOPOLOGY = self.saved
+        core.TOPOLOGY = self.saved
         maintenance.set_active({})
         while not aiops.COMMANDS.empty():
             aiops.COMMANDS.get_nowait()

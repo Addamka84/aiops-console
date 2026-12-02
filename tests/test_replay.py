@@ -13,6 +13,11 @@ sys.path.insert(0, HERE)
 os.environ.setdefault("KNOWN_FILE", os.path.join(HERE, "fixtures", "known.json"))
 
 import aiops  # noqa: E402
+import llm  # noqa: E402
+import knownrules  # noqa: E402
+import jobs  # noqa: E402
+import vlogs  # noqa: E402
+import core  # noqa: E402
 import console  # noqa: E402
 import runtime  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -36,9 +41,9 @@ def head(**kw):
 
 class JobMetaTests(IsolatedTestCase):
     def test_roundtrip(self):
-        meta = aiops.job_meta(JOB)
+        meta = jobs.job_meta(JOB)
         self.assertNotIn("abc123secretvalue", meta)                       # a riasztas szovege is redaktalva
-        job, notes = aiops.job_from_head(head(job=meta))
+        job, notes = jobs.job_from_head(head(job=meta))
         self.assertEqual(notes, [])
         self.assertEqual((job["window_from"], job["window_to"]), ("2026-11-25T10:00:00Z", "2026-11-25T10:30:00Z"))
         self.assertEqual(job["items"][0]["alert_labels"], JOB["items"][0]["alert_labels"])
@@ -48,58 +53,58 @@ class JobMetaTests(IsolatedTestCase):
         self.assertEqual(job["key"], "JournaldCritical|homesrv")
 
     def test_single_detector_item_backward_shape(self):
-        job, _ = aiops.job_from_head(head(job=aiops.job_meta({"items": [{"text": "d", "alert_labels": [], "detector": DET}]})))
+        job, _ = jobs.job_from_head(head(job=jobs.job_meta({"items": [{"text": "d", "alert_labels": [], "detector": DET}]})))
         self.assertEqual(job["detector"], DET)
 
     def test_too_long_is_shortened(self):
         big = dict(DET, query="x" * 9000)
-        meta = aiops.job_meta({"items": [{"text": "t", "alert_labels": [{"host": "h"}], "detector": big}]})
-        self.assertLessEqual(len(meta), aiops.JOB_META_MAX)
-        job, notes = aiops.job_from_head(head(job=meta))
+        meta = jobs.job_meta({"items": [{"text": "t", "alert_labels": [{"host": "h"}], "detector": big}]})
+        self.assertLessEqual(len(meta), jobs.JOB_META_MAX)
+        job, notes = jobs.job_from_head(head(job=meta))
         self.assertIsNone(job["items"][0]["detector"])
         self.assertEqual(job["items"][0]["alert_labels"], [{"host": "h"}])
         self.assertTrue(notes)
 
     def test_old_head_without_meta(self):
-        job, notes = aiops.job_from_head(head(alert_items=json.dumps(["a1", "a2"])))
+        job, notes = jobs.job_from_head(head(alert_items=json.dumps(["a1", "a2"])))
         self.assertEqual([i["text"] for i in job["items"]], ["a1", "a2"])
         self.assertEqual(job["alert_labels"], [])
         self.assertIn("before alpha.39", notes[0])
 
     def test_old_head_correlation_recomputed_from_topology(self):
         import topology
-        old = aiops.TOPOLOGY
-        aiops.TOPOLOGY = topology.Topology({"assets": [
+        old = core.TOPOLOGY
+        core.TOPOLOGY = topology.Topology({"assets": [
             {"id": "esx-02", "kind": "host"},
             {"id": "vm-app-04", "kind": "vm", "runs_on": "esx-02"}, {"id": "vm-app-06", "kind": "vm", "runs_on": "esx-02"}]})
         try:
-            job, notes = aiops.job_from_head(head(alert_items=json.dumps(["esx-02 down", "vm-app-04 unreachable", "vm-app-06 unreachable"])))
+            job, notes = jobs.job_from_head(head(alert_items=json.dumps(["esx-02 down", "vm-app-04 unreachable", "vm-app-06 unreachable"])))
         finally:
-            aiops.TOPOLOGY = old
+            core.TOPOLOGY = old
         self.assertEqual(job["correlation"]["root"], "esx-02")
         self.assertTrue(any("recomputed" in n for n in notes))
 
     def test_digest(self):
-        job, notes = aiops.job_from_head({"kind": "digest", "window": "2026-11-24T06:30:00Z..2026-11-25T06:30:00Z"})
+        job, notes = jobs.job_from_head({"kind": "digest", "window": "2026-11-24T06:30:00Z..2026-11-25T06:30:00Z"})
         self.assertEqual(job["kind"], "digest")
         self.assertNotIn("items", job)
 
     def test_bad_window_or_kind(self):
-        with self.assertRaises(aiops.ReplayError):
-            aiops.job_from_head(head(window="a..b"))
-        with self.assertRaises(aiops.ReplayError):
-            aiops.job_from_head({"kind": "heartbeat", "window": "2026-11-24T06:30:00Z..2026-11-25T06:30:00Z"})
+        with self.assertRaises(jobs.ReplayError):
+            jobs.job_from_head(head(window="a..b"))
+        with self.assertRaises(jobs.ReplayError):
+            jobs.job_from_head({"kind": "heartbeat", "window": "2026-11-24T06:30:00Z..2026-11-25T06:30:00Z"})
 
 
 class RunJobReplayTests(IsolatedTestCase):
     def setUp(self):
-        aiops.CFG.update(PROBE_TIMEOUT=1, GEN_TIMEOUT=5, BACKOFF_MIN=2, BACKOFF_MAX=8)
-        self.saved_url = aiops.CFG["VL_URL"]
+        core.CFG.update(PROBE_TIMEOUT=1, GEN_TIMEOUT=5, BACKOFF_MIN=2, BACKOFF_MAX=8)
+        self.saved_url = core.CFG["VL_URL"]
         self.rows = {"pipeline:syslog": [{"host": "homesrv", "appname": "kernel", "severity": "err", "_msg": "nfs: server not responding", "hits": "4"}],
                      "appname:in(kuma,alert)": [], "Linux version": []}
 
     def tearDown(self):
-        aiops.CFG["VL_URL"] = self.saved_url
+        core.CFG["VL_URL"] = self.saved_url
 
     def test_no_insert_model_override_result_returned(self):
         inserts, calls = [], []
@@ -110,9 +115,9 @@ class RunJobReplayTests(IsolatedTestCase):
         ol, ol_url = start(make_ollama(models=("qwen3.5:9b", "qwen3.8:27b"), chat_content=content, calls=calls))
         before = dict(aiops.STATUS)
         try:
-            aiops.CFG["VL_URL"] = vl_url
+            core.CFG["VL_URL"] = vl_url
             job = {"kind": "digest", "window_from": "2026-11-12T00:00:00Z", "window_to": "2026-11-13T00:00:00Z"}
-            res = aiops.run_job(job, aiops.Known(), aiops.EndpointPool([ol_url], "qwen3.8:27b"), model="qwen3.8:27b", replay=True)
+            res = jobs.run_job(job, knownrules.Known(), llm.EndpointPool([ol_url], "qwen3.8:27b"), model="qwen3.8:27b", replay=True)
         finally:
             vl.shutdown()
             ol.shutdown()
@@ -127,10 +132,10 @@ class RunJobReplayTests(IsolatedTestCase):
         vl, vl_url = start(make_vl(self.rows, []))
         ol, ol_url = start(make_ollama(models=("qwen3.5:9b",)))
         try:
-            aiops.CFG["VL_URL"] = vl_url
+            core.CFG["VL_URL"] = vl_url
             job = {"kind": "digest", "window_from": "2026-11-12T00:00:00Z", "window_to": "2026-11-13T00:00:00Z"}
-            with self.assertRaises(aiops.ReplayError):
-                aiops.run_job(job, aiops.Known(), aiops.EndpointPool([ol_url], "nope:1b"), model="nope:1b", replay=True)
+            with self.assertRaises(jobs.ReplayError):
+                jobs.run_job(job, knownrules.Known(), llm.EndpointPool([ol_url], "nope:1b"), model="nope:1b", replay=True)
         finally:
             vl.shutdown()
             ol.shutdown()
@@ -152,7 +157,7 @@ class ReplayApiTests(IsolatedTestCase):
                        "model": "qwen3.5:9b", "max_severity": "high", "issue_count": "1", "secs": "40"},
                       {"_time": ot, "_msg": "[AI digest] old", "kind": "digest", "id": "digest-2026-10-01T06:30:00Z", "window": f"{of}..{ot}"}]
         self.issues = [{"parent": "digest-2026-11-25T06:30:00Z", "title": "NFS down", "severity": "high", "hosts": "homesrv"}]
-        self.saved = (aiops.vl_query, aiops.run_job)
+        self.saved = (vlogs.vl_query, jobs.run_job)
 
         def fake(q, timeout=None, **kw):
             if "kind:in(digest,incident)" in q:
@@ -168,10 +173,10 @@ class ReplayApiTests(IsolatedTestCase):
             while self.gate["block"]:
                 time.sleep(0.01)
             if model == "broken":
-                raise aiops.ReplayError("no reachable LLM endpoint serves the model broken")
+                raise jobs.ReplayError("no reachable LLM endpoint serves the model broken")
             return {"kind": job["kind"], "model": model, "summary": "one issue", "issues": [{"title": "NFS down", "severity": "medium"}],
                     "secs": 12, "job": "x"}
-        aiops.vl_query, aiops.run_job = fake, fake_run
+        vlogs.vl_query, jobs.run_job = fake, fake_run
         self.store = Store()
         self.rt = runtime.Runtime(self.store)
         self.rt.bootstrap()
@@ -179,7 +184,7 @@ class ReplayApiTests(IsolatedTestCase):
 
     def tearDown(self):
         self.gate["block"] = False
-        aiops.vl_query, aiops.run_job = self.saved
+        vlogs.vl_query, jobs.run_job = self.saved
 
     def wait(self, rid):
         for _ in range(300):
@@ -207,7 +212,7 @@ class ReplayApiTests(IsolatedTestCase):
 
     def test_default_model(self):
         r = self.c.post("/api/v1/replays", headers=self.A, json={"source": "digest-2026-11-25T06:30:00Z"})
-        self.assertEqual(self.wait(r.json()["id"])["model"], aiops.CFG["MODEL"])
+        self.assertEqual(self.wait(r.json()["id"])["model"], core.CFG["MODEL"])
 
     def test_error_is_recorded(self):
         r = self.c.post("/api/v1/replays", headers=self.A, json={"source": "digest-2026-11-25T06:30:00Z", "model": "broken"})

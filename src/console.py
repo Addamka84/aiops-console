@@ -22,6 +22,12 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Res
 from pydantic import BaseModel, Field
 
 import aiops
+import prefilter
+import llm
+import knownrules
+import jobs
+import vlogs
+import core
 import evidence
 import ingest
 import lifecycle
@@ -158,12 +164,12 @@ def unified(old, new):
 
 
 def next_digest():
-    now = aiops.utcnow()
-    hh, mm = (int(x) for x in aiops.CFG["DIGEST_UTC"].split(":"))
+    now = core.utcnow()
+    hh, mm = (int(x) for x in core.CFG["DIGEST_UTC"].split(":"))
     t = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
     if t <= now:
         t += aiops.dt.timedelta(days=1)
-    return aiops.iso(t)
+    return core.iso(t)
 
 
 def create_app(rt, tokens=None):
@@ -177,13 +183,13 @@ def create_app(rt, tokens=None):
 
     for name_, tok_ in tokens.items():
         if tok_ and len(tok_) < 32:
-            aiops.log(f"console: the {name_} token is short ({len(tok_)} characters): use at least 32 random characters", key=("console_short_token", name_),
+            core.log(f"console: the {name_} token is short ({len(tok_)} characters): use at least 32 random characters", key=("console_short_token", name_),
                       event="console.token.short", level="warning", role=name_)
     _set = [t for t in tokens.values() if t]
     if len(_set) != len(set(_set)):     # azonos tokennel a magasabb szerepkor nyer: a gyengebbnek szant token is admin/operator lenne
-        aiops.log("console: two roles share one token: the higher role wins, give each role its own token", key="console_dup_token",
+        core.log("console: two roles share one token: the higher role wins, give each role its own token", key="console_dup_token",
                   event="console.token.duplicate", level="warning")
-    fails = collections.defaultdict(collections.deque)   # kliens-cim -> a hibas probak ideje (monoton, mp)
+    fails: collections.defaultdict = collections.defaultdict(collections.deque)   # kliens-cim -> a hibas probak ideje (monoton, mp)
 
     def failure(ip):
         now = time.monotonic()
@@ -252,7 +258,7 @@ def create_app(rt, tokens=None):
         return resp
 
     def vl_down(e):
-        aiops.log(f"console: VictoriaLogs error: {type(e).__name__}: {e}", key="console_vl", event="console.vl.error", level="error", error=type(e).__name__)
+        core.log(f"console: VictoriaLogs error: {type(e).__name__}: {e}", key="console_vl", event="console.vl.error", level="error", error=type(e).__name__)
         return "VictoriaLogs query failed (details in the service log)"
 
     def check_key(key):
@@ -321,7 +327,7 @@ def create_app(rt, tokens=None):
         s["config"] = {"known_rev": store.revision_id("known"), "settings_rev": store.revision_id("settings"),
                        "topology_rev": store.revision_id("topology"), "rules_rev": store.revision_id("rules")}
         s["settings"] = settings.effective((store.current("settings") or {"content": {}})["content"])
-        s["notify_configured"] = bool(aiops.CFG["HA_WEBHOOK_URL"])
+        s["notify_configured"] = bool(core.CFG["HA_WEBHOOK_URL"])
         s["rules_sync"] = rulesync.status()
         s["db"] = {"schema_version": store.schema_version, "warning": store.schema_warning, "audit_copy_queue": len(aiops.AUDIT_OUT)}
         s["next_digest_utc"] = next_digest()
@@ -414,8 +420,8 @@ def create_app(rt, tokens=None):
             raw = rt.raw_rows(body.hours)
         except (OSError, ValueError) as e:
             raise HTTPException(502, vl_down(e))
-        res = aiops.analyze_known(aiops.Known(data=doc), raw)
-        base = aiops.analyze_known(aiops.Known(data=cur), raw)
+        res = prefilter.analyze_known(knownrules.Known(data=doc), raw)
+        base = prefilter.analyze_known(knownrules.Known(data=cur), raw)
         res["baseline"] = {"noise_patterns": base["noise_patterns"], "noise_lines": base["noise_lines"],
                            "known_patterns": base["known_patterns"], "kept_patterns": base["kept_patterns"]}
         return res
@@ -438,9 +444,9 @@ def create_app(rt, tokens=None):
             except (OSError, ValueError) as e:
                 raise HTTPException(502, vl_down(e))
         try:
-            res = aiops.explain_line(aiops.Known(data=doc), body.host, body.ident, body.message, body.source, body.level,
+            res = prefilter.explain_line(knownrules.Known(data=doc), body.host, body.ident, body.message, body.source, body.level,
                                      raw=raw, must_keep=doc.get("must_keep", []),
-                                     lookup=(lambda s, h, i, m: aiops.count_line(s, h, i, m, body.hours)) if body.hours else None)
+                                     lookup=(lambda s, h, i, m: prefilter.count_line(s, h, i, m, body.hours)) if body.hours else None)
         except ValueError as e:
             raise HTTPException(422, {"errors": [str(e)]})
         res["hours"] = body.hours
@@ -474,7 +480,7 @@ def create_app(rt, tokens=None):
         section = topo.section(ids)
         return {"matched": ids, "section": section, "chars": sum(len(x) + 1 for x in section), "assets": len(topo.assets)}
 
-    cov_cache = {}
+    cov_cache: dict = {}
 
     @app.get("/api/v1/topology/coverage")
     def topology_coverage(hours: int = Query(168, ge=1, le=336), _: Actor = Depends(read)):
@@ -485,7 +491,7 @@ def create_app(rt, tokens=None):
             seen = hit[1]
         else:
             try:
-                seen = aiops.log_sources(hours)
+                seen = vlogs.log_sources(hours)
             except (OSError, ValueError) as e:
                 raise HTTPException(502, vl_down(e))
             cov_cache[hours] = (time.monotonic(), seen)
@@ -588,7 +594,7 @@ def create_app(rt, tokens=None):
                 doc = runtime.apply_known_patch(cur, body.patch)
             else:  # settings: reszleges felulirasok; null torli a kulcsot
                 doc = dict(cur)
-                for k, v in body.patch.items():
+                for k, v in (body.patch or {}).items():
                     if v is None:
                         doc.pop(k, None)
                     else:
@@ -678,7 +684,7 @@ def create_app(rt, tokens=None):
         return {"status": "rejected"}
 
     # ------------------------------------------------------------ statisztika (VictoriaLogs-bol)
-    vol_cache = {}
+    vol_cache: dict = {}
 
     @app.get("/api/v1/stats/volume")
     def stats_volume(hours: int = 24, by: str = "pipeline", _: Actor = Depends(read)):
@@ -688,7 +694,7 @@ def create_app(rt, tokens=None):
         if hit and time.monotonic() - hit[0] < 60:
             return hit[1]
         try:
-            res = aiops.log_volume(hours, by)
+            res = vlogs.log_volume(hours, by)
         except ValueError as e:
             raise HTTPException(422, {"errors": [str(e)]})
         except OSError as e:
@@ -703,7 +709,7 @@ def create_app(rt, tokens=None):
             raise HTTPException(422, {"errors": ["kind must be digest, incident or all"]})
         kinds = "in(digest,incident)" if kind == "all" else kind
         try:
-            rows = aiops.vl_query(f"_time:90d pipeline:ai kind:{kinds} | sort by (_time desc) | limit {int(limit)}")
+            rows = vlogs.vl_query(f"_time:90d pipeline:ai kind:{kinds} | sort by (_time desc) | limit {int(limit)}")
         except (OSError, ValueError) as e:
             raise HTTPException(502, vl_down(e))
         out = []
@@ -719,15 +725,15 @@ def create_app(rt, tokens=None):
         return out
 
     # ------------------------------------------------------------ incidensek: lista, reszletek, allapot, jegyzet, visszajelzes
-    SEV_ORDER = {s: i for i, s in enumerate(aiops.SEVERITIES)}
+    SEV_ORDER = {s: i for i, s in enumerate(core.SEVERITIES)}
 
     def inc_heads(hours, limit):
-        return aiops.vl_query(f"_time:{int(hours)}h pipeline:ai kind:incident | sort by (_time desc) | limit {int(limit)}", timeout=20)
+        return vlogs.vl_query(f"_time:{int(hours)}h pipeline:ai kind:incident | sort by (_time desc) | limit {int(limit)}", timeout=20)
 
     def inc_issues(hours, parents=None):
         flt = f" parent:in({','.join(json.dumps(p) for p in parents)})" if parents else ""
-        rows = aiops.vl_query(f"_time:{int(hours)}h pipeline:ai kind:issue{flt} | sort by (_time desc) | limit 3000", timeout=20)
-        by = {}
+        rows = vlogs.vl_query(f"_time:{int(hours)}h pipeline:ai kind:issue{flt} | sort by (_time desc) | limit 3000", timeout=20)
+        by: dict = {}
         for r in rows:
             by.setdefault(str(r.get("parent", "")), []).append({
                 "title": r.get("title", ""), "severity": r.get("severity", ""), "status": r.get("status", ""),
@@ -754,7 +760,7 @@ def create_app(rt, tokens=None):
     def inc_head(inc):
         inc_check(inc)
         try:
-            rows = aiops.vl_query(f"_time:400d pipeline:ai kind:incident id:={json.dumps(inc)} | limit 1", timeout=20)
+            rows = vlogs.vl_query(f"_time:400d pipeline:ai kind:incident id:={json.dumps(inc)} | limit 1", timeout=20)
         except (OSError, ValueError) as e:
             raise HTTPException(502, vl_down(e))
         if not rows:
@@ -856,7 +862,7 @@ def create_app(rt, tokens=None):
         if not RUN_ID_RX.match(rid):
             raise HTTPException(422, {"errors": ["source must be a digest or incident id like incident-2026-11-25T10:30:57Z"]})
         try:
-            rows = aiops.vl_query(f"_time:400d pipeline:ai kind:in(digest,incident) id:={json.dumps(rid)} | limit 1", timeout=20)
+            rows = vlogs.vl_query(f"_time:400d pipeline:ai kind:in(digest,incident) id:={json.dumps(rid)} | limit 1", timeout=20)
         except (OSError, ValueError) as e:
             raise HTTPException(502, vl_down(e))
         if not rows:
@@ -882,12 +888,12 @@ def create_app(rt, tokens=None):
     def replay_worker(rid, job, model):
         try:
             cur = store.current("known")
-            known = aiops.Known(data=cur["content"]) if cur else aiops.Known(data={})
-            pool = aiops.EndpointPool(aiops.CFG["OLLAMA_URLS"], model)
-            res = aiops.run_job(job, known, pool, model=model, replay=True)
+            known = knownrules.Known(data=cur["content"]) if cur else knownrules.Known(data={})
+            pool = llm.EndpointPool(core.CFG["OLLAMA_URLS"], model)
+            res = jobs.run_job(job, known, pool, model=model, replay=True)
             res.pop("job", None)
             store.replay_finish(rid, result=res)
-        except aiops.ReplayError as e:
+        except jobs.ReplayError as e:
             store.replay_finish(rid, error=str(e))
         except Exception as e:  # noqa: BLE001 - a hatterszal hibaja a futas hibajakent latszik, nem tunik el
             store.replay_finish(rid, error=f"{type(e).__name__}: {e}")
@@ -897,17 +903,17 @@ def create_app(rt, tokens=None):
         """A visszajatszhato futasok (digest + incidens) az utolso `days` napbol, legujabb elol."""
         days = min(days, REPLAY_MAX_DAYS)
         try:
-            rows = aiops.vl_query(f"_time:{days}d pipeline:ai kind:in(digest,incident) | sort by (_time desc) | limit 200", timeout=20)
+            rows = vlogs.vl_query(f"_time:{days}d pipeline:ai kind:in(digest,incident) | sort by (_time desc) | limit 200", timeout=20)
         except (OSError, ValueError) as e:
             raise HTTPException(502, vl_down(e))
         return [{"id": r.get("id", ""), "kind": r.get("kind", ""), "time": r.get("_time", ""), "model": r.get("model", ""),
                  "max_severity": r.get("max_severity", ""), "issue_count": int(r.get("issue_count") or 0),
-                 "title": aiops.cut(str(r.get("alert") or re.sub(r"^\[AI \w+\] ", "", str(r.get("_msg", "")))), 140)}
+                 "title": prefilter.cut(str(r.get("alert") or re.sub(r"^\[AI \w+\] ", "", str(r.get("_msg", "")))), 140)}
                 for r in rows if RUN_ID_RX.match(str(r.get("id", "")))]
 
     @app.get("/api/v1/replays")
     def replay_list(limit: int = Query(50, ge=1, le=200), _: Actor = Depends(read)):
-        return {"running": store.replay_running(), "default_model": aiops.CFG["MODEL"], "max_days": REPLAY_MAX_DAYS, "replays": store.replay_list(limit)}
+        return {"running": store.replay_running(), "default_model": core.CFG["MODEL"], "max_days": REPLAY_MAX_DAYS, "replays": store.replay_list(limit)}
 
     @app.get("/api/v1/replays/{rid}")
     def replay_get(rid: int, _: Actor = Depends(read)):
@@ -921,16 +927,16 @@ def create_app(rt, tokens=None):
     def replay_start(body: ReplayIn, who: Actor = Depends(operator)):
         """Egy tarolt digest / incidens ujrafuttatasa ugyanarra az ablakra, a mai zajlistaval, topologiaval es vedelmekkel, kerésre masik
         modellel. Nem ir a tarba, nem ertesit; egyszerre egy fut (a modellgep terhelese miatt). Hatterben fut: a GET /replays/{id} mutatja."""
-        model = (body.model or "").strip() or aiops.CFG["MODEL"]
+        model = (body.model or "").strip() or core.CFG["MODEL"]
         if not MODEL_RX.match(model):
             raise HTTPException(422, {"errors": ["model may contain letters, digits and . _ : / - only"]})
         hd = run_head(body.source)
         try:
-            job, notes = aiops.job_from_head(hd)
-        except aiops.ReplayError as e:
+            job, notes = jobs.job_from_head(hd)
+        except jobs.ReplayError as e:
             raise HTTPException(422, {"errors": [str(e)]})
         t_from = dt.datetime.strptime(job["window_from"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-        if aiops.utcnow() - t_from > dt.timedelta(days=REPLAY_MAX_DAYS):
+        if core.utcnow() - t_from > dt.timedelta(days=REPLAY_MAX_DAYS):
             raise HTTPException(422, {"errors": [f"the window starts more than {REPLAY_MAX_DAYS} days ago: its log lines are no longer kept"]})
         rid = store.replay_add(who.name, body.source, job["kind"], model, notes)
         if rid is None:
@@ -945,7 +951,7 @@ def create_app(rt, tokens=None):
         return (store.current("maintenance") or {"content": {"windows": []}})["content"]
 
     def maint_save(doc, who, comment):
-        now = aiops.utcnow().replace(tzinfo=None)
+        now = core.utcnow().replace(tzinfo=None)
         doc = {"windows": [w for w in doc.get("windows", [])   # a 7 napnal regebben lezart ablakok kikerulnek
                            if (maintenance.parse_ts(w.get("end")) or now) > now - MAINT_KEEP_ENDED]}
         try:
@@ -959,13 +965,13 @@ def create_app(rt, tokens=None):
     def maintenance_list(_: Actor = Depends(read)):
         """A karbantartasi ablakok allapottal (active / upcoming / ended) es a tenylegesen lefedett eszkozokkel."""
         doc = maint_doc()
-        return {"rev": store.revision_id("maintenance"), "windows": maintenance.views(aiops.TOPOLOGY, doc),
+        return {"rev": store.revision_id("maintenance"), "windows": maintenance.views(core.TOPOLOGY, doc),
                 "suppressed": aiops.STATUS.get("maintenance_suppressed", 0)}
 
     @app.post("/api/v1/maintenance")
     def maintenance_add(body: MaintIn, who: Actor = Depends(operator)):
         """Uj ablak (alapbol most indul). Olvaso token: javaslat (POST /proposals, key 'maintenance', content)."""
-        now = aiops.utcnow().replace(tzinfo=None)
+        now = core.utcnow().replace(tzinfo=None)
         start = maintenance.parse_ts(body.start) if body.start else now.replace(microsecond=0)
         if start is None:
             raise HTTPException(422, {"errors": ["start must be a UTC time like 2026-11-25T18:00:00Z"]})
@@ -976,13 +982,13 @@ def create_app(rt, tokens=None):
         if body.note.strip():
             w["note"] = redact(body.note.strip())
         maint_save({"windows": doc.get("windows", []) + [w]}, who, f"maintenance window {wid}: {', '.join(w['targets'])} until {w['end']}")
-        return {"ok": True, "id": wid, "window": maintenance.views(aiops.TOPOLOGY, {"windows": [w]})[0]}
+        return {"ok": True, "id": wid, "window": maintenance.views(core.TOPOLOGY, {"windows": [w]})[0]}
 
     @app.post("/api/v1/maintenance/{wid}/end")
     def maintenance_end(wid: str, who: Actor = Depends(operator)):
         """Ablak lezarasa most (aktiv: az 'end' most; meg nem kezdodott: torles)."""
         doc = maint_doc()
-        now = aiops.utcnow().replace(tzinfo=None, microsecond=0)
+        now = core.utcnow().replace(tzinfo=None, microsecond=0)
         out, found = [], False
         for w in doc.get("windows", []):
             if w.get("id") != wid:
@@ -1000,10 +1006,10 @@ def create_app(rt, tokens=None):
 
     # ------------------------------------------------------------ snooze: ideiglenes nemitas lejarati idovel
     def snooze_views():
-        now = aiops.utcnow().replace(tzinfo=None)
+        now = core.utcnow().replace(tzinfo=None)
         out = []
         for s in (store.current("known") or {"content": {}})["content"].get("snoozes", []):
-            until = aiops.parse_until(s.get("until"))
+            until = knownrules.parse_until(s.get("until"))
             left = int((until - now).total_seconds()) if until else 0
             out.append({"id": s.get("id"), "regex": s.get("regex"), "until": s.get("until"), "note": s.get("note", ""),
                         "active": left > 0, "remaining_s": max(left, 0)})
@@ -1073,7 +1079,7 @@ def create_app(rt, tokens=None):
     # ------------------------------------------------------------ feladatok, audit
     @app.post("/api/v1/jobs/digest")
     def job_digest(body: DigestIn | None = None, who: Actor = Depends(operator)):
-        hours = (body.hours if body else None) or aiops.CFG["DIGEST_HOURS"]
+        hours = (body.hours if body else None) or core.CFG["DIGEST_HOURS"]
         if not 1 <= hours <= 168:
             raise HTTPException(422, {"errors": ["hours must be between 1 and 168"]})
         aiops.COMMANDS.put({"cmd": "digest", "hours": hours})
@@ -1083,7 +1089,7 @@ def create_app(rt, tokens=None):
 
     @app.post("/api/v1/jobs/notify-test")
     def job_notify_test(who: Actor = Depends(admin)):
-        if not aiops.CFG["HA_WEBHOOK_URL"]:
+        if not core.CFG["HA_WEBHOOK_URL"]:
             raise HTTPException(409, "HA_WEBHOOK_URL is not set")
         aiops.COMMANDS.put({"cmd": "notify-test"})
         aiops.WAKE.set()
@@ -1100,7 +1106,7 @@ def create_app(rt, tokens=None):
         az adott pillanatban) megvannak-e a helyi auditban. Egy hianyzo horgony = a lanc vegerol sorok tuntek el vagy at lettek irva."""
         out = {"local": store.audit_verify(), "anchors": {"checked": 0, "missing": [], "error": ""}}
         try:
-            rows = aiops.vl_query(f"_time:{int(days)}d pipeline:ai kind:audit_anchor | fields _time, audit_id, hash | sort by (_time desc) | limit 500")
+            rows = vlogs.vl_query(f"_time:{int(days)}d pipeline:ai kind:audit_anchor | fields _time, audit_id, hash | sort by (_time desc) | limit 500")
             for r in rows:
                 out["anchors"]["checked"] += 1
                 try:

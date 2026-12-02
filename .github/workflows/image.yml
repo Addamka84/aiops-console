@@ -24,7 +24,7 @@ jobs:
       # on a tag build, test_version_consistency also checks that the tag names the version in the code
       - run: python -m unittest discover -s tests
 
-  # Blocking gates (since v2.0.0-alpha.44): lint, UI syntax, dependency audit. Coverage stays report-only (no threshold yet).
+  # Blocking gates (since v2.0.0-alpha.44): lint, type check (since alpha.50), UI syntax, dependency audit. Coverage stays report-only (no threshold yet).
   quality:
     runs-on: ubuntu-latest
     steps:
@@ -35,10 +35,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-      - run: pip install -r requirements-dev.txt ruff==0.17.5 pip-audit==2.10.1 coverage==7.17.3
+      - run: pip install -r requirements-dev.txt ruff==0.17.5 mypy==2.4.1 pip-audit==2.10.1 coverage==7.17.3
       - id: ruff
         name: lint (ruff E9,F)
         run: ruff check --select E9,F --output-format github src tests evalkit demo tools
+      - id: mypy
+        name: type check (mypy, mypy.ini)
+        run: mypy
       - id: ui
         name: UI syntax (node --check)
         run: node --check src/ui/app.js
@@ -59,6 +62,7 @@ jobs:
             echo "| check | outcome |"
             echo "|---|---|"
             echo "| ruff E9,F | ${{ steps.ruff.outcome }} |"
+            echo "| mypy (check_untyped_defs) | ${{ steps.mypy.outcome }} |"
             echo "| node --check app.js | ${{ steps.ui.outcome }} |"
             echo "| pip-audit | ${{ steps.audit.outcome }} |"
             echo "| coverage run (report-only) | ${{ steps.coverage.outcome }} |"

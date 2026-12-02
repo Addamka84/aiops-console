@@ -1,0 +1,268 @@
+"""Modell-vegpontok (P1/7, az aiops.py szetbontasa): a vegpont-keszlet (EndpointPool: elerhetoseg, visszalepes, valasztas),
+az Ollama- es OpenAI-kompatibilis hivas a kimeneti semaval (SCHEMA), a valasz ertelmezese (parse_output) es az API-kulcs
+korlatozasa (llm_host_allowed). A tesztek a hivast itt cserelik (llm.ollama_chat, llm._chat)."""
+import http.client
+import json
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+import metrics
+from core import CFG, ENV_CFG, SEVERITIES, iso, log, utcnow
+
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "all_clear": {"type": "boolean"},
+        "issues": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "title": {"type": "string"},
+                    "severity": {"type": "string", "enum": ["info", "low", "medium", "high", "critical"]},
+                    "status": {"type": "string", "enum": ["new", "ongoing", "resolved"]},
+                    "known_issue": {"type": "boolean"},
+                    "hosts": {"type": "array", "items": {"type": "string"}},
+                    "evidence": {"type": "string"},
+                    "likely_cause": {"type": "string"},
+                    "cause_quote": {"type": "string"},
+                    "suggested_action": {"type": "string"},
+                },
+                "required": ["id", "title", "severity", "status", "known_issue", "hosts", "evidence", "likely_cause", "cause_quote",
+                             "suggested_action"],
+            },
+        },
+    },
+    "required": ["summary", "all_clear", "issues"],
+}
+
+
+class OllamaError(Exception):
+    pass
+
+
+def _http(url, method, path, body=None, timeout=5, headers=None):
+    u = urllib.parse.urlparse(url)
+    conn: http.client.HTTPConnection
+    if u.scheme == "https":
+        conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout)
+    else:
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    try:
+        h = {"Content-Type": "application/json"} if body is not None else {}
+        h.update(headers or {})
+        conn.request(method, path, body, h)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, raw
+    finally:
+        conn.close()
+
+
+def _hostport(url):
+    p = urllib.parse.urlsplit(url or "")
+    host = (p.hostname or "").lower()
+    return host, f"{host}:{p.port}" if p.port else host
+
+
+def llm_host_allowed(url):
+    """Az URL hosztja a kornyezeti valtozoban rogzitett vegpontok kozott van, vagy az ALLOWED_LLM_HOSTS listaban."""
+    host, hp = _hostport(url)
+    if not host:
+        return False
+    fixed = {x for u in list(ENV_CFG.get("OLLAMA_URLS") or []) + [ENV_CFG.get("SUPERVISOR_URL") or ""] for x in _hostport(u) if x}
+    allow = set(CFG.get("ALLOWED_LLM_HOSTS") or [])
+    return host in fixed or hp in fixed or host in allow or hp in allow
+
+
+def _auth(url=None):
+    """Bearer fejlec az LLM_API_KEY-jel, de CSAK engedelyezett hosztra (audit M7): egy jovahagyott URL-csere nem viheti el a kulcsot."""
+    if not CFG["LLM_API_KEY"]:
+        return {}
+    if url is not None and not llm_host_allowed(url):
+        log(f"API key withheld: host not allowed (ALLOWED_LLM_HOSTS): {_hostport(url)[1]}", key=("nokey", url), event="llm.key.withheld", level="warning")
+        return {}
+    return {"Authorization": "Bearer " + CFG["LLM_API_KEY"]}
+
+
+class EndpointPool:
+    """Prioritasi sorrendu vegpontok; a nem elerhetoeket exponencialis visszalepessel kerulgeti."""
+
+    def __init__(self, urls, model):
+        self.model = model
+        self._lock = threading.Lock()   # az allapotot a munka-szal (pick/mark_down) es az ellenorzo szal (check_all) is irja
+        self.eps = [{"url": u, "down_until": 0.0, "fails": 0, "state": "unknown", "checked": "", "latency_ms": None, "why": ""} for u in urls]
+
+    def _probe(self, ep):
+        """Rovid timeoutu elerhetoseg- es modell-ellenorzes. -> (ok, ok_text)"""
+        openai = CFG["LLM_API"] == "openai"
+        try:
+            status, raw = _http(ep["url"], "GET", "/v1/models" if openai else "/api/tags", timeout=CFG["PROBE_TIMEOUT"],
+                                headers=_auth(ep["url"]) if openai else None)
+        except (OSError, http.client.HTTPException) as e:
+            return False, f"nem elerheto ({type(e).__name__})"
+        if status != 200:
+            return False, f"HTTP {status}"
+        try:
+            doc = json.loads(raw)
+            names = [m.get("id", "") for m in doc.get("data", [])] if openai else [m.get("name", "") for m in doc.get("models", [])]
+        except (ValueError, AttributeError):
+            return False, "ervenytelen valasz"
+        m = self.model
+        if not any(n == m or (":" not in m and n.split(":")[0] == m) for n in names):
+            return False, f"a modell ({m}) nincs a vegponton"
+        return True, "ok"
+
+    def mark_down(self, ep, reason):
+        with self._lock:
+            ep["fails"] += 1
+            wait = min(CFG["BACKOFF_MAX"], CFG["BACKOFF_MIN"] * (2 ** (ep["fails"] - 1)))
+            ep["down_until"] = time.monotonic() + wait
+            ep["state"] = "down"
+            ep["why"] = str(reason)[:200]
+        log(f"LLM endpoint down: {ep['url']} ({reason}); next try in {int(wait)} s", key=("ep", ep["url"]), event="llm.endpoint.down", level="warning",
+                endpoint=ep["url"], retry_s=int(wait))
+
+    def pick(self):
+        """Az elso elerheto vegpont, vagy None. A lent levoket nem probalja a visszalepesi ido lejarta elott."""
+        now = time.monotonic()
+        for ep in self.eps:
+            if ep["down_until"] > now:
+                continue
+            ok, why = self._probe(ep)
+            if ok:
+                if ep["state"] != "up":
+                    log(f"LLM endpoint up: {ep['url']}", key=("ep", ep["url"]), event="llm.endpoint.up", endpoint=ep["url"])
+                with self._lock:
+                    ep["fails"], ep["state"], ep["why"] = 0, "up", ""
+                return ep
+            self.mark_down(ep, why)
+        return None
+
+    def check_all(self):
+        """Hatterszal-ellenorzes: MINDEN vegpontot megprobal (csak az elerhetoseg es a modell megleteenek lekerdezese, MODELLHIVAS NELKUL), es frissiti
+        az allapotot, az ellenorzes idejet es a valaszidot. Egy elerheto vegpont azonnal visszakerul a hasznalatba (a visszalepes nullazodik); egy
+        elerhetetlen a kovetkezo ellenorzesig nem kerul a munkak ele (igy a munkak nem veszitenek el egy-egy probat rajta)."""
+        for ep in list(self.eps):
+            t0 = time.monotonic()
+            ok, why = self._probe(ep)
+            ms = int((time.monotonic() - t0) * 1000)
+            with self._lock:
+                ep["checked"] = iso(utcnow())
+                ep["latency_ms"] = ms if ok else None
+                ep["why"] = "" if ok else why
+                if ok:
+                    ep["state"], ep["fails"], ep["down_until"] = "up", 0, 0.0
+                else:
+                    if ep["state"] != "down":
+                        ep["fails"] = max(ep["fails"], 1)
+                    ep["state"] = "down"
+                    ep["down_until"] = max(ep["down_until"], time.monotonic() + max(15, CFG["ENDPOINT_CHECK_S"]))
+            log(f"LLM endpoint up: {ep['url']}" if ok else f"LLM endpoint down: {ep['url']} ({why})", key=("epcheck", ep["url"]),
+                event="llm.endpoint.up" if ok else "llm.endpoint.down", level="info" if ok else "warning", endpoint=ep["url"])
+
+    def status(self):
+        now = time.monotonic()
+        with self._lock:
+            return [{"url": e["url"], "state": e["state"], "fails": e["fails"], "retry_in_s": max(0, int(e["down_until"] - now)),
+                     "checked": e.get("checked", ""), "latency_ms": e.get("latency_ms"), "why": e.get("why", "")} for e in self.eps]
+
+
+def ollama_chat(ep_url, system, user, model=None):
+    """A modell hivasa; az API-tipus (CFG LLM_API) szerint Ollama vagy OpenAI-kompatibilis. Mindkettonel Ollama-alaku valasz:
+    {"message": {"content": ...}, "prompt_eval_count": n, "eval_count": n}. A model (visszajatszasnal) felulirja a CFG MODEL-t.
+    Minden hivas merve: aiops_llm_requests_total / _request_duration_seconds / _tokens_total (cimke: a modell neve, URL nem)."""
+    name = model or CFG["MODEL"]
+    t0 = time.monotonic()
+    try:
+        resp = _chat(ep_url, system, user, model)
+    except Exception:
+        metrics.LLM_REQUESTS.inc(model=name, outcome="error")
+        raise
+    finally:
+        metrics.LLM_DURATION.observe(time.monotonic() - t0, model=name)
+    metrics.LLM_REQUESTS.inc(model=name, outcome="ok")
+    for direction, field in (("prompt", "prompt_eval_count"), ("output", "eval_count")):
+        v = resp.get(field) if isinstance(resp, dict) else None
+        if isinstance(v, int) and v > 0:
+            metrics.LLM_TOKENS.inc(v, model=name, direction=direction)
+    return resp
+
+
+def _chat(ep_url, system, user, model=None):
+    if CFG["LLM_API"] == "openai":
+        return _openai_chat(ep_url, system, user, model)
+    body = json.dumps({
+        "model": model or CFG["MODEL"], "stream": False, "think": False, "format": SCHEMA, "keep_alive": CFG["KEEP_ALIVE"],
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "options": {"temperature": 0, "seed": 1, "num_ctx": CFG["NUM_CTX"], "num_predict": 1500},
+    }).encode("utf-8")
+    try:
+        status, raw = _http(ep_url, "POST", "/api/chat", body, timeout=CFG["GEN_TIMEOUT"])
+    except (OSError, http.client.HTTPException) as e:
+        raise OllamaError(f"hivas sikertelen ({type(e).__name__}: {e})")
+    if status != 200:
+        raise OllamaError(f"HTTP {status}: {raw[:200]!r}")
+    try:
+        resp = json.loads(raw)
+    except ValueError:
+        raise OllamaError("ervenytelen JSON a valaszban")
+    if resp.get("done_reason") == "length":
+        raise OllamaError("a valasz levagodott (num_predict)")
+    return resp
+
+
+_OPENAI_NO_SCHEMA: set[str] = set()   # azok a vegpontok, amelyek a json_schema response_format-ot elutasitottak (json_object-re esunk vissza)
+
+
+def _openai_chat(ep_url, system, user, model=None):
+    base = {"model": model or CFG["MODEL"], "temperature": 0, "seed": 1, "max_tokens": 1500,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    schema_fmt = {"type": "json_schema", "json_schema": {"name": "aiops_output", "schema": SCHEMA, "strict": True}}
+    attempts = [{"type": "json_object"}] if ep_url in _OPENAI_NO_SCHEMA else [schema_fmt, {"type": "json_object"}]
+    for fmt in attempts:
+        body = json.dumps(dict(base, response_format=fmt)).encode("utf-8")
+        try:
+            status, raw = _http(ep_url, "POST", "/v1/chat/completions", body, timeout=CFG["GEN_TIMEOUT"], headers=_auth(ep_url))
+        except (OSError, http.client.HTTPException) as e:
+            raise OllamaError(f"hivas sikertelen ({type(e).__name__}: {e})")
+        if status in (400, 422) and fmt is schema_fmt:
+            _OPENAI_NO_SCHEMA.add(ep_url)   # a szerver nem tamogatja a sema szerinti kimenetet: json_object-tel ujra
+            continue
+        if status != 200:
+            raise OllamaError(f"HTTP {status}: {raw[:200]!r}")
+        try:
+            resp = json.loads(raw)
+            choice = resp["choices"][0]
+            content = choice["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise OllamaError("ervenytelen valasz (choices[0].message.content hianyzik)")
+        if choice.get("finish_reason") == "length":
+            raise OllamaError("a valasz levagodott (max_tokens)")
+        usage = resp.get("usage") or {}
+        return {"message": {"content": content}, "prompt_eval_count": usage.get("prompt_tokens"), "eval_count": usage.get("completion_tokens")}
+    raise OllamaError("a vegpont egyik response_format-ot sem fogadta el")
+
+
+def parse_output(content):
+    o = json.loads(content)
+    if not isinstance(o, dict) or "issues" not in o:
+        raise ValueError("hianyzo mezok")
+    issues = []
+    for i in o.get("issues", []) or []:
+        if not isinstance(i, dict):
+            continue
+        i["severity"] = i.get("severity") if i.get("severity") in SEVERITIES else "low"
+        i.setdefault("title", "")
+        i.setdefault("hosts", [])
+        issues.append(i)
+    o["issues"] = issues
+    o["summary"] = str(o.get("summary", ""))
+    o["all_clear"] = bool(o.get("all_clear", False))
+    return o

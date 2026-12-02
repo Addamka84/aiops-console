@@ -72,6 +72,6 @@ def _merge(base, cur, prop, path, conflicts):
 
 def merge3(base, cur, prop):
     """-> (osszefesult dokumentum, [konfliktus-utak]). Konfliktusnal az osszefesult dokumentum nem hasznalhato."""
-    conflicts = []
+    conflicts: list = []
     merged = _merge(base, cur, prop, "", conflicts)
     return merged, conflicts

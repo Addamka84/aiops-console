@@ -9,7 +9,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 os.environ["KNOWN_FILE"] = os.path.join(HERE, "fixtures", "known.json")
 
-import aiops  # noqa: E402
+import knownrules  # noqa: E402
+import core  # noqa: E402
 import noisemodel  # noqa: E402
 
 KNOWN = {"noise": [r"heartbeat", r"cron job", r"upnp lease"],
@@ -29,7 +30,7 @@ def corpus(n_noise=240, n_imp=80):
 
 class NoiseModelTests(IsolatedTestCase):
     def setUp(self):
-        self.known = aiops.Known(data=KNOWN)
+        self.known = knownrules.Known(data=KNOWN)
         self.mk = ["h1 | svc-1 | heartbeat lost to storage controller <N>"]   # szandekosan "zaj-szavas" kritikus sor
         self.m = noisemodel.train(corpus(), self.known, self.mk)
         self.adv = noisemodel.Advisor()
@@ -66,11 +67,11 @@ class NoiseModelTests(IsolatedTestCase):
     def test_info_states_and_disable_switch(self):
         self.assertEqual(self.adv.info()["state"], "ready")
         self.assertIn("tau", self.adv.info())
-        aiops.CFG["NOISE_ADVISOR"] = "off"
+        core.CFG["NOISE_ADVISOR"] = "off"
         try:
             self.assertEqual(self.adv.info()["state"], "off")
         finally:
-            aiops.CFG["NOISE_ADVISOR"] = "on"
+            core.CFG["NOISE_ADVISOR"] = "on"
 
     def test_scoring_is_fast(self):
         import time
@@ -105,7 +106,7 @@ class AdvisorApiTests(IsolatedTestCase):
         self.adv.m, self.adv._rev, self.adv._last_try = self.saved
 
     def _ready(self):
-        self.adv.m = noisemodel.train(corpus(), aiops.Known(data=KNOWN), [])
+        self.adv.m = noisemodel.train(corpus(), knownrules.Known(data=KNOWN), [])
         self.adv._rev = self.rt.store.revision_id("known")     # frissnek szamit: nem indul hatterben ujratanitas
 
     def test_findings_carry_hint_when_model_ready(self):

@@ -17,6 +17,13 @@ os.environ["STATE_FILE"] = os.path.join(os.environ.get("TEMP", "/tmp"), "aiops-t
 os.environ["KNOWN_FILE"] = os.path.join(HERE, "fixtures", "known.json")
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import aiops  # noqa: E402
+import prefilter  # noqa: E402
+import notify  # noqa: E402
+import knownrules  # noqa: E402
+import core  # noqa: E402
+import jobs  # noqa: E402
+import llm  # noqa: E402
+import vlogs  # noqa: E402
 
 
 class Fake(ThreadingHTTPServer):
@@ -104,13 +111,13 @@ class HeartbeatTests(IsolatedTestCase):
         inserts = []
         vl, vl_url = start(make_vl({}, inserts))
         ol, ol_url = start(make_ollama())
-        old = aiops.CFG["VL_URL"]
+        old = core.CFG["VL_URL"]
         try:
-            aiops.CFG["VL_URL"] = vl_url if vl_up else "http://127.0.0.1:9"
-            pool = aiops.EndpointPool([ol_url] if llm_up else ["http://127.0.0.1:9"], "qwen3.5:9b")
+            core.CFG["VL_URL"] = vl_url if vl_up else "http://127.0.0.1:9"
+            pool = llm.EndpointPool([ol_url] if llm_up else ["http://127.0.0.1:9"], "qwen3.5:9b")
             aiops.send_heartbeat(pool, {"pending": [1, 2]})
         finally:
-            aiops.CFG["VL_URL"] = old
+            core.CFG["VL_URL"] = old
             vl.shutdown()
             ol.shutdown()
         return inserts
@@ -138,22 +145,22 @@ class VolumeTests(IsolatedTestCase):
     NOW = aiops.dt.datetime(2026, 11, 15, 16, 20, tzinfo=aiops.dt.timezone.utc)
 
     def setUp(self):
-        self._orig = aiops.vl_stats_range
+        self._orig = vlogs.vl_stats_range
 
     def tearDown(self):
-        aiops.vl_stats_range = self._orig
+        vlogs.vl_stats_range = self._orig
 
     def fake(self, series):
         def f(query, t_from, t_to, step, timeout=None):
-            self.called = (query, aiops.iso(t_from), aiops.iso(t_to), step)
+            self.called = (query, core.iso(t_from), core.iso(t_to), step)
             return series
-        aiops.vl_stats_range = f
+        vlogs.vl_stats_range = f
 
     def test_buckets_are_aligned_and_missing_are_zero(self):
         t_to = int(aiops.dt.datetime(2026, 11, 15, 17, 0, tzinfo=aiops.dt.timezone.utc).timestamp())
         self.fake([{"metric": {"pipeline": "syslog"}, "values": [[t_to - 3600, "5"], [t_to - 7200, "2"]]},
                    {"metric": {"pipeline": ""}, "values": [[t_to - 3600, "1"]]}])
-        v = aiops.log_volume(24, "pipeline", now=self.NOW)
+        v = vlogs.log_volume(24, "pipeline", now=self.NOW)
         self.assertEqual((v["from"], v["to"], v["step_s"]), ("2026-11-14T17:00:00Z", "2026-11-15T17:00:00Z", 3600))
         self.assertEqual(self.called[3], "1h")
         sy = v["series"][0]
@@ -164,7 +171,7 @@ class VolumeTests(IsolatedTestCase):
     def test_host_series_are_capped_with_other(self):
         base = int(aiops.dt.datetime(2026, 11, 15, 16, 0, tzinfo=aiops.dt.timezone.utc).timestamp())
         self.fake([{"metric": {"host": f"h{i}"}, "values": [[base, str(10 + i)]]} for i in range(12)])
-        v = aiops.log_volume(6, "host", top=3, now=self.NOW)
+        v = vlogs.log_volume(6, "host", top=3, now=self.NOW)
         self.assertEqual([s["name"] for s in v["series"]], ["h11", "h10", "h9", "other"])
         self.assertEqual(v["series"][-1]["total"], sum(10 + i for i in range(9)))
         self.assertEqual(v["step_s"], 300)
@@ -173,12 +180,12 @@ class VolumeTests(IsolatedTestCase):
         self.fake([])
         for hours, by in ((5, "pipeline"), (24, "message")):
             with self.assertRaises(ValueError):
-                aiops.log_volume(hours, by, now=self.NOW)
+                vlogs.log_volume(hours, by, now=self.NOW)
 
 
 class KnownTests(IsolatedTestCase):
     def setUp(self):
-        self.k = aiops.Known()
+        self.k = knownrules.Known()
 
     def test_classify(self):
         self.assertEqual(self.k.classify_row("homesrv3 | systemd-sysv-generator | Please update package")[0], "noise")
@@ -214,24 +221,24 @@ class KnownTests(IsolatedTestCase):
         self.assertEqual(len(dropped), 1)
 
     def test_parse_output_coerces(self):
-        o = aiops.parse_output(json.dumps({"summary": "s", "all_clear": False, "issues": [{"title": "t", "severity": "BOGUS"}, "junk"]}))
+        o = llm.parse_output(json.dumps({"summary": "s", "all_clear": False, "issues": [{"title": "t", "severity": "BOGUS"}, "junk"]}))
         self.assertEqual(o["issues"][0]["severity"], "low")
         self.assertEqual(len(o["issues"]), 1)
         with self.assertRaises(ValueError):
-            aiops.parse_output(json.dumps({"x": 1}))
+            llm.parse_output(json.dumps({"x": 1}))
 
 
 class DockerSectionTests(IsolatedTestCase):
     def test_strip_ts(self):
         m = "<N>-<N>-<N> <N>:<N>:<N>.<N> [<N>-<N>-<N> <N>:<N>:<N>] watchdog.cam ERROR : crashed"
-        self.assertEqual(aiops.strip_ts(m), "watchdog.cam ERROR : crashed")
-        self.assertEqual(aiops.strip_ts("time=<N>-<N>-<N>T<N>:<N>:<N>Z level=ERROR x"), "time=<N>-<N>-<N>T<N>:<N>:<N>Z level=ERROR x")
-        self.assertEqual(aiops.strip_ts("plain error line"), "plain error line")
+        self.assertEqual(prefilter.strip_ts(m), "watchdog.cam ERROR : crashed")
+        self.assertEqual(prefilter.strip_ts("time=<N>-<N>-<N>T<N>:<N>:<N>Z level=ERROR x"), "time=<N>-<N>-<N>T<N>:<N>:<N>Z level=ERROR x")
+        self.assertEqual(prefilter.strip_ts("plain error line"), "plain error line")
 
     def test_grouping_and_limits(self):
         rows = [{"host": "h", "appname": f"c{i}", "_msg": f"error {i}", "hits": str(100 - i)} for i in range(12)]
         rows += [{"host": "h", "appname": "c0", "_msg": f"other {j}", "hits": "1"} for j in range(6)]
-        out = aiops.docker_section(rows)
+        out = prefilter.docker_section(rows)
         self.assertEqual(len(out), 8)  # legfeljebb 8 kontener
         self.assertTrue(out[0].startswith("h | c0 | 106 error-like lines"))  # 100 + 6
         self.assertEqual(out[0].count("||"), 2)  # legfeljebb 3 minta konteneronkent
@@ -240,11 +247,11 @@ class DockerSectionTests(IsolatedTestCase):
 
 class PoolTests(IsolatedTestCase):
     def setUp(self):
-        aiops.CFG.update(PROBE_TIMEOUT=1, GEN_TIMEOUT=2, BACKOFF_MIN=2, BACKOFF_MAX=8)
+        core.CFG.update(PROBE_TIMEOUT=1, GEN_TIMEOUT=2, BACKOFF_MIN=2, BACKOFF_MAX=8)
 
     def test_unreachable_is_fast_and_backs_off(self):
         # TEST-NET-1: a csomag elnyelodik, mint egy kikapcsolt gepnel
-        pool = aiops.EndpointPool(["http://192.0.2.1:11434"], "qwen3.5:9b")
+        pool = llm.EndpointPool(["http://192.0.2.1:11434"], "qwen3.5:9b")
         t0 = time.monotonic()
         self.assertIsNone(pool.pick())
         self.assertLess(time.monotonic() - t0, 3.5)
@@ -257,13 +264,13 @@ class PoolTests(IsolatedTestCase):
         self.assertEqual(pool.eps[0]["fails"], 1)
 
     def test_refused_port(self):
-        pool = aiops.EndpointPool(["http://127.0.0.1:9"], "qwen3.5:9b")
+        pool = llm.EndpointPool(["http://127.0.0.1:9"], "qwen3.5:9b")
         t0 = time.monotonic()
         self.assertIsNone(pool.pick())
         self.assertLess(time.monotonic() - t0, 2)
 
     def test_backoff_grows_and_caps(self):
-        pool = aiops.EndpointPool(["http://127.0.0.1:9"], "qwen3.5:9b")
+        pool = llm.EndpointPool(["http://127.0.0.1:9"], "qwen3.5:9b")
         waits = []
         for _ in range(5):
             pool.eps[0]["down_until"] = 0
@@ -276,7 +283,7 @@ class PoolTests(IsolatedTestCase):
     def test_recovers_and_priority(self):
         srv, url = start(make_ollama())
         try:
-            pool = aiops.EndpointPool(["http://127.0.0.1:9", url], "qwen3.5:9b")
+            pool = llm.EndpointPool(["http://127.0.0.1:9", url], "qwen3.5:9b")
             ep = pool.pick()  # az elso lent van, a masodik elerheto
             self.assertEqual(ep["url"], url)
             self.assertEqual(pool.eps[0]["state"], "down")
@@ -293,7 +300,7 @@ class PoolTests(IsolatedTestCase):
     def test_model_missing(self):
         srv, url = start(make_ollama(models=("other:1b",)))
         try:
-            pool = aiops.EndpointPool([url], "qwen3.5:9b")
+            pool = llm.EndpointPool([url], "qwen3.5:9b")
             self.assertIsNone(pool.pick())
         finally:
             srv.shutdown()
@@ -301,10 +308,10 @@ class PoolTests(IsolatedTestCase):
     def test_chat_timeout(self):
         srv, url = start(make_ollama(chat_delay=3))
         try:
-            aiops.CFG["GEN_TIMEOUT"] = 1
+            core.CFG["GEN_TIMEOUT"] = 1
             t0 = time.monotonic()
-            with self.assertRaises(aiops.OllamaError):
-                aiops.ollama_chat(url, "s", "u")
+            with self.assertRaises(llm.OllamaError):
+                llm.ollama_chat(url, "s", "u")
             self.assertLess(time.monotonic() - t0, 2.5)
         finally:
             srv.shutdown()
@@ -312,8 +319,8 @@ class PoolTests(IsolatedTestCase):
 
 class JobTests(IsolatedTestCase):
     def setUp(self):
-        aiops.CFG.update(PROBE_TIMEOUT=1, GEN_TIMEOUT=5, BACKOFF_MIN=2, BACKOFF_MAX=8)
-        self.known = aiops.Known()
+        core.CFG.update(PROBE_TIMEOUT=1, GEN_TIMEOUT=5, BACKOFF_MIN=2, BACKOFF_MAX=8)
+        self.known = knownrules.Known()
         self.job = {"kind": "digest", "window_from": "2026-11-12T00:00:00Z", "window_to": "2026-11-13T00:00:00Z"}
         self.rows = {
             "pipeline:syslog": [
@@ -342,9 +349,9 @@ class JobTests(IsolatedTestCase):
         vl, vl_url = start(make_vl(self.rows, inserts))
         ol, ol_url = start(make_ollama(chat_content=content, calls=calls))
         try:
-            aiops.CFG["VL_URL"] = vl_url
-            pool = aiops.EndpointPool([ol_url], "qwen3.5:9b")
-            self.assertEqual(aiops.run_job(self.job, self.known, pool), "done")
+            core.CFG["VL_URL"] = vl_url
+            pool = llm.EndpointPool([ol_url], "qwen3.5:9b")
+            self.assertEqual(jobs.run_job(self.job, self.known, pool), "done")
         finally:
             vl.shutdown()
             ol.shutdown()
@@ -382,9 +389,9 @@ class JobTests(IsolatedTestCase):
         vl, vl_url = start(make_vl(rows, inserts))
         ol, ol_url = start(make_ollama())
         try:
-            aiops.CFG["VL_URL"] = vl_url
-            pool = aiops.EndpointPool([ol_url], "qwen3.5:9b")
-            self.assertEqual(aiops.run_job(self.job, self.known, pool), "done")
+            core.CFG["VL_URL"] = vl_url
+            pool = llm.EndpointPool([ol_url], "qwen3.5:9b")
+            self.assertEqual(jobs.run_job(self.job, self.known, pool), "done")
         finally:
             vl.shutdown()
             ol.shutdown()
@@ -423,9 +430,9 @@ class JobTests(IsolatedTestCase):
         vl, vl_url = start(Boom)
         ol, ol_url = start(make_ollama())
         try:
-            aiops.CFG["VL_URL"] = vl_url
-            pool = aiops.EndpointPool([ol_url], "qwen3.5:9b")
-            self.assertEqual(aiops.run_job(self.job, self.known, pool), "done")
+            core.CFG["VL_URL"] = vl_url
+            pool = llm.EndpointPool([ol_url], "qwen3.5:9b")
+            self.assertEqual(jobs.run_job(self.job, self.known, pool), "done")
         finally:
             vl.shutdown()
             ol.shutdown()
@@ -448,10 +455,10 @@ class JobTests(IsolatedTestCase):
                 self.end_headers()
         vl, vl_url = start(Counting)
         try:
-            aiops.CFG["VL_URL"] = vl_url
-            pool = aiops.EndpointPool(["http://127.0.0.1:9"], "qwen3.5:9b")
+            core.CFG["VL_URL"] = vl_url
+            pool = llm.EndpointPool(["http://127.0.0.1:9"], "qwen3.5:9b")
             for _ in range(5):
-                self.assertEqual(aiops.run_job(self.job, self.known, pool), "retry")
+                self.assertEqual(jobs.run_job(self.job, self.known, pool), "retry")
         finally:
             vl.shutdown()
         self.assertEqual(queries, [])  # nincs vegpont -> nem terheli a naplo-tarat, nincs iras
@@ -462,10 +469,10 @@ class JobTests(IsolatedTestCase):
         vl, vl_url = start(make_vl(self.rows, inserts))
         ol, ol_url = start(make_ollama(chat_delay=3))
         try:
-            aiops.CFG["VL_URL"] = vl_url
-            aiops.CFG["GEN_TIMEOUT"] = 1
-            pool = aiops.EndpointPool([ol_url], "qwen3.5:9b")
-            self.assertEqual(aiops.run_job(self.job, self.known, pool), "retry")
+            core.CFG["VL_URL"] = vl_url
+            core.CFG["GEN_TIMEOUT"] = 1
+            pool = llm.EndpointPool([ol_url], "qwen3.5:9b")
+            self.assertEqual(jobs.run_job(self.job, self.known, pool), "retry")
             self.assertEqual(pool.eps[0]["state"], "down")
             self.assertEqual(inserts, [])
         finally:
@@ -477,13 +484,13 @@ class NotifyTests(IsolatedTestCase):
     """HA webhook ertesites: mikor kuld, mit kuld, es hogy a hibaja sosem rontja el a munkat."""
 
     def setUp(self):
-        self._saved = {k: aiops.CFG[k] for k in ("HA_WEBHOOK_URL", "NOTIFY_MIN_SEVERITY", "NOTIFY_DIGEST", "NOTIFY_TIMEOUT", "VL_URL")}
-        aiops.CFG.update(NOTIFY_TIMEOUT=1, PROBE_TIMEOUT=1, GEN_TIMEOUT=5, NOTIFY_MIN_SEVERITY="medium", NOTIFY_DIGEST="always")
-        self.known = aiops.Known()
+        self._saved = {k: core.CFG[k] for k in ("HA_WEBHOOK_URL", "NOTIFY_MIN_SEVERITY", "NOTIFY_DIGEST", "NOTIFY_TIMEOUT", "VL_URL")}
+        core.CFG.update(NOTIFY_TIMEOUT=1, PROBE_TIMEOUT=1, GEN_TIMEOUT=5, NOTIFY_MIN_SEVERITY="medium", NOTIFY_DIGEST="always")
+        self.known = knownrules.Known()
         self.rows = {"pipeline:syslog": [], "pipeline:docker": [], "PRIORITY": [], "appname:in(kuma,alert)": [], "Linux version": []}
 
     def tearDown(self):
-        aiops.CFG.update(self._saved)
+        core.CFG.update(self._saved)
 
     def _fake_ha(self, got):
         class H(BaseHTTPRequestHandler):
@@ -506,11 +513,11 @@ class NotifyTests(IsolatedTestCase):
         vl, vl_url = start(make_vl(self.rows, inserts))
         ol, ol_url = start(make_ollama(chat_content=content))
         try:
-            aiops.CFG["VL_URL"] = vl_url
-            aiops.CFG["HA_WEBHOOK_URL"] = ha_url
-            pool = aiops.EndpointPool([ol_url], "qwen3.5:9b")
+            core.CFG["VL_URL"] = vl_url
+            core.CFG["HA_WEBHOOK_URL"] = ha_url
+            pool = llm.EndpointPool([ol_url], "qwen3.5:9b")
             job = {"kind": kind, "window_from": "2026-11-12T00:00:00Z", "window_to": "2026-11-13T00:00:00Z", "alert_text": "[FIRING] X"}
-            return aiops.run_job(job, self.known, pool)
+            return jobs.run_job(job, self.known, pool)
         finally:
             vl.shutdown()
             ol.shutdown()
@@ -539,7 +546,7 @@ class NotifyTests(IsolatedTestCase):
         self.assertEqual(got[0]["title"], "AIOps digest: all clear")
 
     def test_digest_all_clear_not_sent_when_issues_only(self):
-        aiops.CFG["NOTIFY_DIGEST"] = "issues"
+        core.CFG["NOTIFY_DIGEST"] = "issues"
         got = []
         ha, url = start(self._fake_ha(got))
         try:
@@ -567,7 +574,7 @@ class NotifyTests(IsolatedTestCase):
         self.assertEqual((got[0]["kind"], got[0]["severity"]), ("incident", "critical"))
 
     def test_disabled_without_url(self):
-        self.assertFalse(aiops.should_notify({"kind": "digest", "issues": []}))
+        self.assertFalse(notify.should_notify({"kind": "digest", "issues": []}))
 
     def test_unreachable_ha_does_not_break_the_job_and_is_bounded(self):
         t0 = time.monotonic()
@@ -585,9 +592,9 @@ class NotifyTests(IsolatedTestCase):
                 self.server.stopping.wait(3)
         ha, url = start(Slow)
         try:
-            aiops.CFG["HA_WEBHOOK_URL"] = url
+            core.CFG["HA_WEBHOOK_URL"] = url
             t0 = time.monotonic()
-            self.assertFalse(aiops.send_notification({"kind": "digest"}))
+            self.assertFalse(notify.send_notification({"kind": "digest"}))
             self.assertLess(time.monotonic() - t0, 6)  # 2 kiserlet x 1 mp timeout + varakozas
         finally:
             ha.shutdown()
@@ -627,7 +634,7 @@ class PollTests(IsolatedTestCase):
         queries = []
         vl, url = start(self._fake_vl(rows, queries))
         try:
-            aiops.CFG["VL_URL"] = url
+            core.CFG["VL_URL"] = url
             now = dt.datetime(2026, 11, 13, 17, 10, tzinfo=dt.timezone.utc)
             state = {"pending": [], "last_alert_ts": "2026-11-13T17:00:00.000000Z", "recent_alert_keys": {}, "incident_times": []}
             aiops.poll_incidents(state, now)
@@ -649,7 +656,7 @@ class PollTests(IsolatedTestCase):
         queries = []
         vl, url = start(self._fake_vl(rows, queries))
         try:
-            aiops.CFG["VL_URL"] = url
+            core.CFG["VL_URL"] = url
             now = dt.datetime(2026, 11, 13, 18, 20, tzinfo=dt.timezone.utc)
             state = {"pending": [], "last_alert_ts": "2026-11-13T17:03:23.452123Z", "recent_alert_keys": {}, "incident_times": []}
             aiops.poll_incidents(state, now)
@@ -662,7 +669,7 @@ class PollTests(IsolatedTestCase):
         queries = []
         vl, url = start(self._fake_vl(rows, queries))
         try:
-            aiops.CFG["VL_URL"] = url
+            core.CFG["VL_URL"] = url
             now = dt.datetime(2026, 11, 13, 17, 10, tzinfo=dt.timezone.utc)
             state = {"pending": [], "last_alert_ts": "2026-11-13T17:03:23Z", "recent_alert_keys": {}, "incident_times": []}
             aiops.poll_incidents(state, now)
@@ -673,7 +680,7 @@ class PollTests(IsolatedTestCase):
 
 class SchedulerTests(IsolatedTestCase):
     def test_digest_scheduled_once_per_day(self):
-        aiops.CFG["DIGEST_UTC"] = "00:00"
+        core.CFG["DIGEST_UTC"] = "00:00"
         state = {"pending": [], "last_digest_date": ""}
         now = dt.datetime(2026, 11, 13, 7, 0, tzinfo=dt.timezone.utc)
         aiops.schedule_digest(state, now)
@@ -684,7 +691,7 @@ class SchedulerTests(IsolatedTestCase):
         self.assertEqual(len(state["pending"]), 2)
 
     def test_digest_not_before_time(self):
-        aiops.CFG["DIGEST_UTC"] = "06:30"
+        core.CFG["DIGEST_UTC"] = "06:30"
         state = {"pending": [], "last_digest_date": ""}
         aiops.schedule_digest(state, dt.datetime(2026, 11, 13, 5, 0, tzinfo=dt.timezone.utc))
         self.assertEqual(state["pending"], [])

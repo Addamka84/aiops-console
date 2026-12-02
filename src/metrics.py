@@ -15,7 +15,7 @@ import threading
 import time
 
 _lock = threading.Lock()
-_REGISTRY = []
+_REGISTRY: list = []
 OTHER = "other"
 MAX_LABEL_LEN = 64
 

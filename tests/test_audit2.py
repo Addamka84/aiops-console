@@ -12,7 +12,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("STATE_FILE", os.path.join(os.environ.get("TEMP", "/tmp"), "aiops-test-state.json"))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-import aiops  # noqa: E402
+import llm  # noqa: E402
+import knownrules  # noqa: E402
+import core  # noqa: E402
+import alertev  # noqa: E402
+import vlogs  # noqa: E402
 import console  # noqa: E402
 import logsql  # noqa: E402
 import regex_guard  # noqa: E402
@@ -91,24 +95,24 @@ class M1M2M3QueryAndRuleTests(IsolatedTestCase):
 
 class M5EvidenceTests(IsolatedTestCase):
     def setUp(self):
-        self.saved = aiops.vl_query
-        self.k = aiops.Known(data={"noise": [r"noisy"], "context": [], "known_issues": []})
+        self.saved = vlogs.vl_query
+        self.k = knownrules.Known(data={"noise": [r"noisy"], "context": [], "known_issues": []})
         self.job = {"alert_labels": [{"alertname": "JournaldCritical", "host": "h1", "SYSLOG_IDENTIFIER": "kernel"}]}
         self.t = (dt.datetime(2026, 11, 23, 8, tzinfo=dt.timezone.utc), dt.datetime(2026, 11, 23, 9, tzinfo=dt.timezone.utc))
 
     def tearDown(self):
-        aiops.vl_query = self.saved
+        vlogs.vl_query = self.saved
 
     def ev(self, rows):
-        aiops.vl_query = lambda q, timeout=None, **kw: list(rows)
-        return aiops.alert_evidence(self.job, self.k, *self.t)
+        vlogs.vl_query = lambda q, timeout=None, **kw: list(rows)
+        return alertev.alert_evidence(self.job, self.k, *self.t)
 
     def test_complete_err_only_noise_is_skipped(self):
         e = self.ev([{"_msg": "noisy line", "hits": "3", "prio": "3"}])
         self.assertEqual(e["kept"], [])                                 # a regi viselkedes: kimarad
 
     def test_a_full_page_of_noise_is_not_proof(self):
-        e = self.ev([{"_msg": f"noisy {i}", "hits": "50", "prio": "3"} for i in range(aiops.EVIDENCE_ROWS)])
+        e = self.ev([{"_msg": f"noisy {i}", "hits": "50", "prio": "3"} for i in range(alertev.EVIDENCE_ROWS)])
         self.assertIsNone(e)                                            # nem allapithato meg: az incidens nem marad ki
 
     def test_a_suppressed_critical_line_is_never_skipped(self):
@@ -118,15 +122,15 @@ class M5EvidenceTests(IsolatedTestCase):
 class L1KnownTests(IsolatedTestCase):
     def test_catch_all_known_issue_is_rejected(self):
         for m in (".", ".*", "error|fail", "(?i)e"):
-            errs = aiops.validate_known({"known_issues": [{"id": "k", "note": "n", "match": m}]})
+            errs = knownrules.validate_known({"known_issues": [{"id": "k", "note": "n", "match": m}]})
             self.assertTrue(any("too broad" in e for e in errs), (m, errs))
-        self.assertEqual(aiops.validate_known({"known_issues": [{"id": "k", "note": "n", "match": r"homenas2 \| smartd \| .*/dev/sdb"}]}), [])
+        self.assertEqual(knownrules.validate_known({"known_issues": [{"id": "k", "note": "n", "match": r"homenas2 \| smartd \| .*/dev/sdb"}]}), [])
 
     def test_snooze_cap_applies_to_a_full_document(self):
-        far = aiops.iso(aiops.utcnow() + dt.timedelta(days=120))
-        near = aiops.iso(aiops.utcnow() + dt.timedelta(days=30))
-        self.assertTrue(aiops.validate_known({"snoozes": [{"id": "s", "regex": "foo bar baz", "until": far}]}))
-        self.assertEqual(aiops.validate_known({"snoozes": [{"id": "s", "regex": "foo bar baz", "until": near}]}), [])
+        far = core.iso(core.utcnow() + dt.timedelta(days=120))
+        near = core.iso(core.utcnow() + dt.timedelta(days=30))
+        self.assertTrue(knownrules.validate_known({"snoozes": [{"id": "s", "regex": "foo bar baz", "until": far}]}))
+        self.assertEqual(knownrules.validate_known({"snoozes": [{"id": "s", "regex": "foo bar baz", "until": near}]}), [])
 
 
 class M6ProposalAndAuditTests(IsolatedTestCase):
@@ -178,25 +182,25 @@ class M11RedactTests(IsolatedTestCase):
 
 class M7KeyBindingTests(IsolatedTestCase):
     def setUp(self):
-        self.saved = (dict(aiops.CFG), dict(aiops.ENV_CFG))
-        aiops.ENV_CFG["OLLAMA_URLS"] = ["http://llm.internal:11434"]
-        aiops.ENV_CFG["SUPERVISOR_URL"] = ""
-        aiops.CFG.update(LLM_API_KEY="k-123", ALLOWED_LLM_HOSTS=[])
+        self.saved = (dict(core.CFG), dict(core.ENV_CFG))
+        core.ENV_CFG["OLLAMA_URLS"] = ["http://llm.internal:11434"]
+        core.ENV_CFG["SUPERVISOR_URL"] = ""
+        core.CFG.update(LLM_API_KEY="k-123", ALLOWED_LLM_HOSTS=[])
 
     def tearDown(self):
-        aiops.CFG.clear()
-        aiops.CFG.update(self.saved[0])
-        aiops.ENV_CFG.clear()
-        aiops.ENV_CFG.update(self.saved[1])
+        core.CFG.clear()
+        core.CFG.update(self.saved[0])
+        core.ENV_CFG.clear()
+        core.ENV_CFG.update(self.saved[1])
 
     def test_key_goes_only_to_env_or_allowlisted_hosts(self):
-        self.assertEqual(aiops._auth("http://llm.internal:11434"), {"Authorization": "Bearer k-123"})
-        self.assertEqual(aiops._auth("http://evil.example:80"), {})
-        aiops.CFG["ALLOWED_LLM_HOSTS"] = ["gpu2.internal"]
-        self.assertTrue(aiops._auth("https://gpu2.internal:8000"))
+        self.assertEqual(llm._auth("http://llm.internal:11434"), {"Authorization": "Bearer k-123"})
+        self.assertEqual(llm._auth("http://evil.example:80"), {})
+        core.CFG["ALLOWED_LLM_HOSTS"] = ["gpu2.internal"]
+        self.assertTrue(llm._auth("https://gpu2.internal:8000"))
 
     def test_allowlist_restricts_the_settings(self):
-        aiops.CFG["ALLOWED_LLM_HOSTS"] = ["gpu2.internal"]
+        core.CFG["ALLOWED_LLM_HOSTS"] = ["gpu2.internal"]
         self.assertTrue(settings.validate({"OLLAMA_URLS": ["http://evil.example:11434"]})[1])
         self.assertEqual(settings.validate({"OLLAMA_URLS": ["http://gpu2.internal:11434", "http://llm.internal:11434"]})[1], [])
 
@@ -218,14 +222,14 @@ class VlQueryLimitTests(IsolatedTestCase):
                 self.end_headers()
                 self.wfile.write(data)
         srv, url = start(H)
-        saved = aiops.CFG["VL_URL"]
+        saved = core.CFG["VL_URL"]
         try:
-            aiops.CFG["VL_URL"] = url
-            self.assertEqual(len(aiops.vl_query("x")), 1000)
+            core.CFG["VL_URL"] = url
+            self.assertEqual(len(vlogs.vl_query("x")), 1000)
             with self.assertRaises(ValueError):
-                aiops.vl_query("x", max_bytes=100)
+                vlogs.vl_query("x", max_bytes=100)
         finally:
-            aiops.CFG["VL_URL"] = saved
+            core.CFG["VL_URL"] = saved
             srv.shutdown()
 
 

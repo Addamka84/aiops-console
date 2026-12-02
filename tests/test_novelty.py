@@ -10,6 +10,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("STATE_FILE", os.path.join(os.environ.get("TEMP", "/tmp"), "aiops-test-state.json"))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 import aiops  # noqa: E402
+import knownrules  # noqa: E402
+import jobs  # noqa: E402
+import alertev  # noqa: E402
+import core  # noqa: E402
+import llm  # noqa: E402
+import prefilter  # noqa: E402
+import vlogs  # noqa: E402
 import novelty  # noqa: E402
 from store import Store  # noqa: E402
 
@@ -18,14 +25,14 @@ T0 = aiops.dt.datetime(2026, 11, 16, 12, 0, tzinfo=UTC)
 
 
 def known(noise=()):
-    return aiops.Known(data={"noise": list(noise), "known_issues": [], "context": []})
+    return knownrules.Known(data={"noise": list(noise), "known_issues": [], "context": []})
 
 
 class Base(IsolatedTestCase):
     def setUp(self):
-        self._orig_q = aiops.vl_query
-        self._cfg = dict(aiops.CFG)
-        aiops.CFG.update({"NOVELTY_MODE": "report", "NOVELTY_INTERVAL_MIN": 15, "NOVELTY_BACKFILL_DAYS": 0, "NOVELTY_LEARN_HOURS": 0,
+        self._orig_q = vlogs.vl_query
+        self._cfg = dict(core.CFG)
+        core.CFG.update({"NOVELTY_MODE": "report", "NOVELTY_INTERVAL_MIN": 15, "NOVELTY_BACKFILL_DAYS": 0, "NOVELTY_LEARN_HOURS": 0,
                           "NOVELTY_SPIKE_FACTOR": 20, "NOVELTY_SPIKE_MIN": 500})
         novelty.STATE.update({"truncated": [], "error": ""})
         self.store = Store(":memory:")
@@ -38,12 +45,12 @@ class Base(IsolatedTestCase):
                 if {"syslog": "pipeline:syslog", "journald": "_HOSTNAME:*", "docker": "pipeline:docker"}[name] in q:
                     return list(self.rows[name])
             return []
-        aiops.vl_query = fake
+        vlogs.vl_query = fake
 
     def tearDown(self):
-        aiops.vl_query = self._orig_q
-        aiops.CFG.clear()
-        aiops.CFG.update(self._cfg)
+        vlogs.vl_query = self._orig_q
+        core.CFG.clear()
+        core.CFG.update(self._cfg)
 
     def at(self, minutes):
         return T0 + aiops.dt.timedelta(minutes=minutes)
@@ -151,9 +158,9 @@ class NewPatternTests(Base):
         self.assertEqual(self.store.nov_counts()["patterns"], 1)  # az alapvonalba bekerul, csak nem lelet
 
     def test_learning_period_records_without_findings(self):
-        aiops.CFG["NOVELTY_LEARN_HOURS"] = 24
+        core.CFG["NOVELTY_LEARN_HOURS"] = 24
         self.run_steps(None, 0)
-        self.assertEqual(novelty.STATE["learning_until"], aiops.iso(self.at(0) + aiops.dt.timedelta(hours=24)))
+        self.assertEqual(novelty.STATE["learning_until"], core.iso(self.at(0) + aiops.dt.timedelta(hours=24)))
         self.rows["docker"] = [dock("a <N> b")]
         self.run_steps(None, 20)
         self.assertEqual(self.store.nov_findings("open"), [])
@@ -194,13 +201,13 @@ class NewPatternTests(Base):
 
         def boom(q, timeout=None):
             raise OSError("vl down")
-        aiops.vl_query = boom
+        vlogs.vl_query = boom
         self.run_steps(None, 20)
         self.assertEqual(self.store.nov_meta("next_from"), nf)
         self.assertIn("vl down", novelty.STATE["error"])
 
     def test_mode_off_does_nothing(self):
-        aiops.CFG["NOVELTY_MODE"] = "off"
+        core.CFG["NOVELTY_MODE"] = "off"
         self.run_steps(None, 0, 20)
         self.assertEqual((self.calls, self.store.nov_meta("next_from")), ([], ""))
 
@@ -246,7 +253,7 @@ class SpikeTests(Base):
 
 class BackfillTests(Base):
     def test_backfill_loads_baseline_in_chunks_then_scans(self):
-        aiops.CFG["NOVELTY_BACKFILL_DAYS"] = 1   # 2 db 12 oras darab
+        core.CFG["NOVELTY_BACKFILL_DAYS"] = 1   # 2 db 12 oras darab
         hist = [{"host": "h3", "appname": "plex", "_msg": "old <N> error", "hits": "50",
                  "first": "2026-11-15T13:00:00.5Z", "last": "2026-11-15T20:00:00Z"}]
         self.rows["docker"] = hist
@@ -264,13 +271,13 @@ class BackfillTests(Base):
         self.assertEqual([x["tmpl"] for x in self.store.nov_findings("open")], ["brand new <N> problem"])
 
     def test_backfill_gives_up_into_learning_mode(self):
-        aiops.CFG["NOVELTY_BACKFILL_DAYS"] = 1
-        aiops.CFG["NOVELTY_LEARN_HOURS"] = 12
+        core.CFG["NOVELTY_BACKFILL_DAYS"] = 1
+        core.CFG["NOVELTY_LEARN_HOURS"] = 12
 
         def boom(q, timeout=None):
             raise OSError("no vl")
         self.run_steps(None, 0)
-        aiops.vl_query = boom
+        vlogs.vl_query = boom
         for _ in range(novelty.MAX_BACKFILL_FAILS):
             self.run_steps(None, 0)
         self.assertEqual(self.store.nov_meta("backfill"), "failed")
@@ -288,7 +295,7 @@ class DigestAndApiTests(Base):
 
     def test_digest_extras_reach_the_model_input_only_for_digests(self):
         seen = []
-        saved = (aiops.build_input, aiops.collect, aiops.review_stats, aiops.ollama_chat, aiops.DIGEST_EXTRAS)
+        saved = (prefilter.build_input, prefilter.collect, alertev.review_stats, llm.ollama_chat, core.DIGEST_EXTRAS)
 
         class Pool:
             def pick(self):
@@ -302,15 +309,15 @@ class DigestAndApiTests(Base):
             return "input"
 
         def no_model(*a, **k):
-            raise aiops.OllamaError("stop here")
-        aiops.build_input, aiops.collect, aiops.review_stats, aiops.ollama_chat = spy, lambda a, b: {}, lambda *a, **k: {}, no_model
-        aiops.DIGEST_EXTRAS = lambda a, b: ["== extra"]
+            raise llm.OllamaError("stop here")
+        prefilter.build_input, prefilter.collect, alertev.review_stats, llm.ollama_chat = spy, lambda a, b: {}, lambda *a, **k: {}, no_model
+        core.DIGEST_EXTRAS = lambda a, b: ["== extra"]
         try:
             win = {"window_from": "2026-11-16T00:00:00Z", "window_to": "2026-11-16T06:00:00Z"}
-            aiops.run_job({"kind": "digest", **win}, known(), Pool())
-            aiops.run_job({"kind": "incident", "alert_text": "boom", **win}, known(), Pool())
+            jobs.run_job({"kind": "digest", **win}, known(), Pool())
+            jobs.run_job({"kind": "incident", "alert_text": "boom", **win}, known(), Pool())
         finally:
-            aiops.build_input, aiops.collect, aiops.review_stats, aiops.ollama_chat, aiops.DIGEST_EXTRAS = saved
+            prefilter.build_input, prefilter.collect, alertev.review_stats, llm.ollama_chat, core.DIGEST_EXTRAS = saved
         self.assertEqual(seen[0], ["== extra"])
         self.assertEqual(seen[1][0], "== ALERT that triggered this analysis:")   # incidensnel nincs ujdonsag-szakasz
 

@@ -12,6 +12,8 @@ os.environ["KNOWN_FILE"] = os.path.join(HERE, "fixtures", "known.json")
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
 import aiops  # noqa: E402
+import knownrules  # noqa: E402
+import core  # noqa: E402
 import logsql  # noqa: E402
 import regex_guard  # noqa: E402
 import supervisor  # noqa: E402
@@ -86,19 +88,19 @@ class RegexGuardTests(IsolatedTestCase):
 
     def test_validate_known_rejects_a_catastrophic_regex(self):
         regex_guard._OK.clear()
-        errs = aiops.validate_known({"noise": [r"(a|aa)+\s+Connection reset by peer"]})
+        errs = knownrules.validate_known({"noise": [r"(a|aa)+\s+Connection reset by peer"]})
         self.assertTrue(any("catastrophic backtracking" in e for e in errs), errs)
         regex_guard._OK.clear()
-        self.assertEqual(aiops.validate_known({"noise": [r"\| homesrv \| avahi-daemon \| Withdrawing"]}), [])
+        self.assertEqual(knownrules.validate_known({"noise": [r"\| homesrv \| avahi-daemon \| Withdrawing"]}), [])
 
     def test_validate_known_checks_snoozes_and_known_issues_too(self):
         regex_guard._OK.clear()
-        soon = aiops.iso(aiops.utcnow() + aiops.dt.timedelta(days=1))         # a 90 napos plafon a teljes dokumentumra is el (alpha.30)
+        soon = core.iso(core.utcnow() + aiops.dt.timedelta(days=1))         # a 90 napos plafon a teljes dokumentumra is el (alpha.30)
         doc = {"snoozes": [{"id": "s", "regex": r"(a+)+$", "until": soon}]}
-        self.assertTrue(any("catastrophic" in e for e in aiops.validate_known(doc)))
+        self.assertTrue(any("catastrophic" in e for e in knownrules.validate_known(doc)))
         regex_guard._OK.clear()
         doc = {"known_issues": [{"id": "k", "note": "n", "match": r"(x+x+)+y"}]}
-        self.assertTrue(any("catastrophic" in e for e in aiops.validate_known(doc)))
+        self.assertTrue(any("catastrophic" in e for e in knownrules.validate_known(doc)))
 
     def test_supervisor_rejects_a_repeated_alternation(self):
         for rx in (r"avahi-daemon (Withdrawing|Registering)+ address", r"homesrv (\w|\d)* connection reset"):
@@ -108,7 +110,7 @@ class RegexGuardTests(IsolatedTestCase):
         # a szam-helyorzo (?:<N>|\d+) kivetel. Kezzel irt szabalyban az alternacio tovabbra is megengedett (validate_known).
         self.assertIn("alternation", supervisor.check_noise_regex(r"avahi-daemon \| (Withdrawing|Registering) address record", ["homesrv | avahi-daemon | Withdrawing address record for x"], []) or "")
         self.assertIsNone(supervisor.check_noise_regex(r"avahi-daemon \| Withdrawing address record for (?:<N>|\d+)", ["homesrv | avahi-daemon | Withdrawing address record for <N>"], []))
-        self.assertEqual(aiops.validate_known({"noise": [r"\| avahi-daemon \| (Withdrawing|Registering) address record"]}), [])
+        self.assertEqual(knownrules.validate_known({"noise": [r"\| avahi-daemon \| (Withdrawing|Registering) address record"]}), [])
 
 
 class CoverageShapeTests(IsolatedTestCase):

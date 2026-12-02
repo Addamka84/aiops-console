@@ -54,8 +54,8 @@ def noise_evidence(new_rules, patterns, findings, existing_rules=(), redact=lamb
             continue
         pats = [r for r in patterns if rx.search(_text(r))]
         covered = [f for f in findings if rx.search(_text(f))]
-        hosts = {}
-        levels = {}
+        hosts: dict = {}
+        levels: dict = {}
         hits = 0
         for r in pats:
             hosts[r["host"]] = hosts.get(r["host"], 0) + int(r.get("total", 0) or 0)

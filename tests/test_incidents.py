@@ -9,7 +9,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 os.environ.setdefault("KNOWN_FILE", os.path.join(HERE, "fixtures", "known.json"))
 
-import aiops  # noqa: E402
+import jobs  # noqa: E402
+import vlogs  # noqa: E402
 import console  # noqa: E402
 import runtime  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -35,7 +36,7 @@ class IncidentApiTests(IsolatedTestCase):
     A = {"Authorization": "Bearer a-token"}
 
     def setUp(self):
-        self.saved = aiops.vl_query
+        self.saved = vlogs.vl_query
         self.qs = []
 
         def fake(q, timeout=None, **kw):
@@ -47,13 +48,13 @@ class IncidentApiTests(IsolatedTestCase):
             if "kind:issue" in q:
                 return list(ISSUES)
             return []
-        aiops.vl_query = fake
+        vlogs.vl_query = fake
         self.rt = runtime.Runtime(Store())
         self.rt.bootstrap()
         self.c = TestClient(console.create_app(self.rt, tokens={"read": "r-token", "admin": "a-token"}))
 
     def tearDown(self):
-        aiops.vl_query = self.saved
+        vlogs.vl_query = self.saved
 
     def test_list_with_default_state_and_top_issue_title(self):
         r = self.c.get("/api/v1/incidents", headers=self.R)
@@ -112,7 +113,7 @@ class IncidentApiTests(IsolatedTestCase):
     def test_vl_down(self):
         def boom(q, timeout=None, **kw):
             raise OSError("down")
-        aiops.vl_query = boom
+        vlogs.vl_query = boom
         self.assertEqual(self.c.get("/api/v1/incidents", headers=self.R).status_code, 502)
         self.assertEqual(self.c.get(f"/api/v1/incidents/{I1}", headers=self.R).status_code, 502)
 
@@ -121,10 +122,10 @@ class EventTests(IsolatedTestCase):
     def test_alert_items_stored_on_incident_head(self):
         res = {"kind": "incident", "summary": "s", "model": "m", "endpoint": "e", "window": "w", "all_clear": False, "issues": [],
                "dropped_known": 0, "secs": 1, "prompt_tokens": 1, "out_tokens": 1, "alert": "a", "alert_items": ["x", "y"]}
-        head = aiops.to_events(res)[0]
+        head = jobs.to_events(res)[0]
         self.assertEqual(json.loads(head["alert_items"]), ["x", "y"])
         res2 = dict(res, kind="digest")
-        self.assertNotIn("alert_items", aiops.to_events(res2)[0])
+        self.assertNotIn("alert_items", jobs.to_events(res2)[0])
 
 
 if __name__ == "__main__":

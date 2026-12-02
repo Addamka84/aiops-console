@@ -12,6 +12,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from fastapi.testclient import TestClient  # noqa: E402
 
 import aiops  # noqa: E402
+import core  # noqa: E402
+import jobs  # noqa: E402
+import llm  # noqa: E402
+import vlogs  # noqa: E402
 import console  # noqa: E402
 import metrics  # noqa: E402
 import rulesync  # noqa: E402
@@ -133,37 +137,37 @@ class Endpoint(IsolatedTestCase):
 
 class MeasurementPoints(IsolatedTestCase):
     def test_model_call_counts_outcome_duration_and_tokens(self):
-        aiops.CFG["MODEL"] = "m-test"
+        core.CFG["MODEL"] = "m-test"
         ok0, err0 = metrics.LLM_REQUESTS.value(model="m-test", outcome="ok"), metrics.LLM_REQUESTS.value(model="m-test", outcome="error")
         tok0, n0 = metrics.LLM_TOKENS.value(model="m-test", direction="prompt"), metrics.LLM_DURATION.count(model="m-test")
-        with mock.patch.object(aiops, "_chat", return_value={"message": {"content": "{}"}, "prompt_eval_count": 120, "eval_count": 30}):
-            aiops.ollama_chat("http://192.0.2.10:11434", "s", "u")
-        with mock.patch.object(aiops, "_chat", side_effect=aiops.OllamaError("down")):
-            with self.assertRaises(aiops.OllamaError):
-                aiops.ollama_chat("http://192.0.2.10:11434", "s", "u")
+        with mock.patch.object(llm, "_chat", return_value={"message": {"content": "{}"}, "prompt_eval_count": 120, "eval_count": 30}):
+            llm.ollama_chat("http://192.0.2.10:11434", "s", "u")
+        with mock.patch.object(llm, "_chat", side_effect=llm.OllamaError("down")):
+            with self.assertRaises(llm.OllamaError):
+                llm.ollama_chat("http://192.0.2.10:11434", "s", "u")
         self.assertEqual(metrics.LLM_REQUESTS.value(model="m-test", outcome="ok"), ok0 + 1)
         self.assertEqual(metrics.LLM_REQUESTS.value(model="m-test", outcome="error"), err0 + 1)
         self.assertEqual(metrics.LLM_TOKENS.value(model="m-test", direction="prompt"), tok0 + 120)
         self.assertEqual(metrics.LLM_DURATION.count(model="m-test"), n0 + 2)
 
     def test_vl_errors_are_counted_and_raised(self):
-        aiops.CFG["VL_URL"] = "http://127.0.0.1:9"
+        core.CFG["VL_URL"] = "http://127.0.0.1:9"
         e0 = metrics.VL_REQUESTS.value(op="query", outcome="error")
         with mock.patch("urllib.request.urlopen", side_effect=OSError("refused")):
             with self.assertRaises(OSError):
-                aiops.vl_query("*")
+                vlogs.vl_query("*")
         self.assertEqual(metrics.VL_REQUESTS.value(op="query", outcome="error"), e0 + 1)
 
     def test_run_job_counts_live_jobs_not_replays(self):
         job = {"kind": "digest", "window_from": "2026-11-30T00:00:00Z", "window_to": "2026-11-30T01:00:00Z"}
         r0 = metrics.JOBS.value(kind="digest", outcome="retry")
-        with mock.patch.object(aiops, "_run_job", return_value="retry"):
-            self.assertEqual(aiops.run_job(job, None, None), "retry")
-            aiops.run_job(job, None, None, replay=True)
+        with mock.patch.object(jobs, "_run_job", return_value="retry"):
+            self.assertEqual(jobs.run_job(job, None, None), "retry")
+            jobs.run_job(job, None, None, replay=True)
         self.assertEqual(metrics.JOBS.value(kind="digest", outcome="retry"), r0 + 1)
         s0, d0 = metrics.JOBS.value(kind="digest", outcome="skipped"), metrics.JOBS.value(kind="digest", outcome="done")
-        with mock.patch.object(aiops, "_run_job", return_value="skipped"):
-            self.assertEqual(aiops.run_job(job, None, None), "done")      # callers still see "done"
+        with mock.patch.object(jobs, "_run_job", return_value="skipped"):
+            self.assertEqual(jobs.run_job(job, None, None), "done")      # callers still see "done"
         self.assertEqual(metrics.JOBS.value(kind="digest", outcome="skipped"), s0 + 1)
         self.assertEqual(metrics.JOBS.value(kind="digest", outcome="done"), d0)
 
@@ -173,7 +177,7 @@ class MeasurementPoints(IsolatedTestCase):
                  "incident_times": [], "pending": [], "alert_firings": {}}
         rows = [{"_time": "2026-11-30T11:30:00Z", "alertname": "A", "alert_root": "h", "alerts": "[]", "_msg": "A on h"}]
         rec0, rep0 = metrics.ALERTS_RECEIVED.value(), metrics.ALERTS_SUPPRESSED.value(reason="repeat")
-        with mock.patch.object(aiops, "vl_query", return_value=rows), mock.patch.object(aiops, "in_maintenance", return_value=None):
+        with mock.patch.object(vlogs, "vl_query", return_value=rows), mock.patch.object(aiops, "in_maintenance", return_value=None):
             aiops.poll_incidents(state, now, None)
         self.assertEqual(metrics.ALERTS_RECEIVED.value(), rec0 + 1)
         self.assertEqual(metrics.ALERTS_SUPPRESSED.value(reason="repeat"), rep0 + 1)

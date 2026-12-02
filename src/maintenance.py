@@ -13,7 +13,7 @@ MAX_HOURS = 7 * 24
 TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 _ID_RX = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 _LOCK = threading.Lock()
-_ACTIVE = {"windows": []}
+_ACTIVE: dict = {"windows": []}
 
 
 def parse_ts(v):
