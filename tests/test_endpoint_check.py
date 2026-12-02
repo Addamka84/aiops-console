@@ -68,6 +68,15 @@ class CheckAllTests(IsolatedTestCase):
         self.assertTrue(all(s["checked"] for s in st))
         self.assertTrue(all(s["retry_in_s"] >= 14 for s in st))                       # a kovetkezo ellenorzesig nem a munkak elott
 
+    def test_malformed_endpoint_url_is_down_not_an_exception(self):
+        # regresszio: gepnev nelkuli cim (sema nelkul) vagy nem szam port AttributeError/ValueError-t dobott a kezeletlen agon
+        pool = llm.EndpointPool(["ollama-host", "http://127.0.0.1:notaport"], MODEL)
+        pool.check_all()
+        st = pool.status()
+        self.assertEqual([e["state"] for e in pool.eps], ["down", "down"])
+        self.assertTrue(all("nem elerheto" in s["why"] for s in st), st)
+        self.assertIsNone(pool.pick())
+
     def test_a_down_endpoint_is_not_probed_again_by_pick_between_checks(self):
         u, calls = self.fake(models=("other:1b",))
         pool = llm.EndpointPool([u], MODEL)

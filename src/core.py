@@ -114,7 +114,7 @@ _LOG_RESERVED = ("ts", "level", "event", "msg")
 
 def log_record(msg: Any, event: str, level: str, fields: dict[str, Any]) -> dict[str, Any]:
     """A JSON-naplosor (dict). A szoveg es a szoveges mezok a titokszuron mennek at; a None mezok kimaradnak."""
-    rec = {"ts": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    rec: dict[str, Any] = {"ts": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
            "level": level if level in LOG_LEVELS else "info", "event": event or "log", "msg": redact(str(msg))}
     for k, v in fields.items():
         if v is None or k in _LOG_RESERVED:

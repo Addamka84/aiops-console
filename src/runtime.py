@@ -5,6 +5,7 @@
 - validate_doc()/apply_known_patch(): a javaslatok es a PUT-ok kozos ellenorzese
 """
 import copy
+import datetime as dt
 import json
 import os
 import threading
@@ -31,12 +32,12 @@ DETECTORS_RETIRED = ("the detectors engine was removed in 2.0.0-alpha.49: use an
 
 
 class DocError(Exception):
-    def __init__(self, errors):
+    def __init__(self, errors: list[str]) -> None:
         super().__init__("; ".join(errors))
         self.errors = errors
 
 
-def validate_doc(key, content):
+def validate_doc(key: str | None, content: Any) -> Any:
     """-> tisztitott dokumentum; DocError ha ervenytelen."""
     if key == "known":
         errs = knownrules.validate_known(content)
@@ -77,7 +78,7 @@ PATCH_KEYS = ("add_noise", "remove_noise", "add_known_issues", "remove_known_iss
               "add_snoozes", "remove_snooze_ids", "prune_expired_snoozes")
 
 
-def _new_snooze(s, now, errs):
+def _new_snooze(s: Any, now: dt.datetime, errs: list[str]) -> dict[str, Any] | None:
     """Egy add_snoozes elem -> a dokumentumba kerulo snooze (vagy None + hiba). 'hours' VAGY 'until' kell."""
     if not isinstance(s, dict):
         errs.append("add_snoozes: each item must be an object")
@@ -89,6 +90,7 @@ def _new_snooze(s, now, errs):
     if (s.get("hours") is None) == (s.get("until") is None):
         errs.append("add_snoozes: give exactly one of 'hours' or 'until'")
         return None
+    until: dt.datetime | None
     if s.get("hours") is not None:
         h = s["hours"]
         if isinstance(h, bool) or not isinstance(h, (int, float)) or not 0 < h <= knownrules.SNOOZE_MAX_HOURS:
@@ -113,7 +115,7 @@ def _new_snooze(s, now, errs):
     return out
 
 
-def apply_known_patch(doc, patch):
+def apply_known_patch(doc: dict[str, Any], patch: Any) -> dict[str, Any]:
     """Kis, kovetheto modositas a known-dokumentumon (a javaslatok diffje kicsi marad). -> uj dokumentum"""
     if not isinstance(patch, dict):
         raise DocError(["patch must be an object"])
@@ -170,7 +172,7 @@ def apply_known_patch(doc, patch):
 
 
 class Runtime:
-    def __init__(self, store):
+    def __init__(self, store: Any) -> None:
         self.store = store
         self._lock = threading.Lock()
         self._known: Any = None
@@ -180,10 +182,10 @@ class Runtime:
         self._ing_rev = -1
         self._maint_rev = -1
         self._rules_rev = -1
-        self._raw = {}  # hours -> (monotonic, raw)  (a regex-teszt gyorsitotara)
+        self._raw: dict[Any, tuple[float, Any]] = {}  # hours -> (monotonic, raw)  (a regex-teszt gyorsitotara)
 
     # ---- inditas
-    def bootstrap(self):
+    def bootstrap(self) -> None:
         if self.store.revision_id("known") == 0:
             doc, author = None, "seed:default"
             path = core.CFG.get("KNOWN_FILE")
@@ -205,7 +207,7 @@ class Runtime:
         self.sync()
 
     # ---- a konfig valtozasanak felvetele
-    def sync(self):
+    def sync(self) -> None:
         """Idempotens: csak akkor dolgozik, ha a verzio valtozott."""
         with self._lock:
             sid = self.store.revision_id("settings")
@@ -243,7 +245,7 @@ class Runtime:
                 self._known_rev = kid
                 self._cover_findings()
 
-    def _cover_findings(self):
+    def _cover_findings(self) -> None:
         """Zajszabaly-valtozas utan a mar nyitott novelty-leletek kozul azokat, amelyekre MOST zajszabaly illeszkedik, lezarja
         (a detektor az uj leleteket mar szuri; a regi nyitottak kulonben a listan maradnanak). Csak a 'noise' talalat szamit
         (a snooze ideiglenes, az ismert ugy nem zaj). Hiba nem allithatja meg a szinkront."""
@@ -256,17 +258,17 @@ class Runtime:
         except Exception as e:  # noqa: BLE001
             core.log(f"novelty: closing covered findings failed: {type(e).__name__}: {e}", event="novelty.autoclose.failed", level="warning", error=type(e).__name__)
 
-    def get_known(self):
+    def get_known(self) -> Any:
         self.sync()
         return self._known
 
-    def changed(self):
+    def changed(self) -> None:
         """Konfig-iras utan: azonnali felvetel + a hatterszal felebresztese."""
         self.sync()
         aiops.WAKE.set()
 
     # ---- regex-teszt: a nyers sorok gyorsitotarazva (a VictoriaLogs-lekerdezes lassabb, mint a regexek)
-    def raw_rows(self, hours):
+    def raw_rows(self, hours: float) -> Any:
         hit = self._raw.get(hours)
         if hit and time.monotonic() - hit[0] < 120:
             return hit[1]

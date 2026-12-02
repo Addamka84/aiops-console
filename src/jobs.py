@@ -4,7 +4,7 @@ visszajatszas (job_meta, job_from_head), az esemenyek (to_events). A tesztek itt
 import datetime as dt
 import json
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import core
 import metrics
@@ -19,6 +19,9 @@ from llm import OllamaError, parse_output
 from notify import build_notification, send_notification, should_notify
 from prefilter import cut
 from redact import redact, redact_obj
+
+if TYPE_CHECKING:
+    from knownrules import Known
 
 
 SYSTEM_PROMPT = """You are an operations assistant for a small home lab (a few Linux servers, a NAS, Home Assistant, a router, two Wi-Fi access points). Reply in English, concisely.
@@ -50,11 +53,24 @@ class ReplayError(Exception):
     """Visszajatszas kozbeni hiba (nincs vegpont, a tar vagy a modell hibaja): a konzol a futas hibajakent mutatja."""
 
 
-def run_job(job, known, pool, dry_run=False, model=None, replay=False):
+@overload
+def run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_run: bool = ..., model: str | None = ...,
+            *, replay: Literal[True]) -> dict[str, Any]: ...
+@overload
+def run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_run: bool = ..., model: str | None = ...,
+            replay: Literal[False] = ...) -> str: ...
+@overload
+def run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_run: bool = ..., model: str | None = ...,
+            replay: bool = ...) -> str | dict[str, Any]: ...
+
+
+def run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_run: bool = False, model: str | None = None,
+            replay: bool = False) -> str | dict[str, Any]:
     """Egy munka lefuttatasa (lasd _run_job). Az eles munkak merve: aiops_jobs_total, aiops_job_duration_seconds;
     a visszajatszas (replay) nem kerul a metrikakba."""
     if replay:
         return _run_job(job, known, pool, dry_run, model, replay)
+    outcome: Any
     kind, outcome, t0 = job.get("kind", ""), "error", time.monotonic()
     try:
         res = _run_job(job, known, pool, dry_run, model, replay)
@@ -65,7 +81,8 @@ def run_job(job, known, pool, dry_run=False, model=None, replay=False):
         metrics.JOB_DURATION.observe(time.monotonic() - t0, kind=kind)
 
 
-def _run_job(job, known, pool, dry_run=False, model=None, replay=False):
+def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_run: bool = False, model: str | None = None,
+             replay: bool = False) -> str | dict[str, Any]:
     """Egy munka lefuttatasa. -> 'done' | 'retry' (nincs vegpont / hiba) | 'dropped'.
     replay=True (visszajatszas): nincs tarba iras, ertesites, STATUS; az eredmeny (dict) a visszateresi ertek, hiba eseten ReplayError.
     model: a CFG MODEL helyett ez a modell (a pool-t is ezzel kell letrehozni)."""
@@ -114,7 +131,7 @@ def _run_job(job, known, pool, dry_run=False, model=None, replay=False):
                 extra.append(f"({evidence['suppressed']} more lines behind the alert were removed as known-harmless.)")
         elif (job.get("alert_labels") and any(lab.get("alertname") == "JournaldCritical" for lab in job["alert_labels"])) \
                 or (job.get("detector") and job["detector"].get("mode") != "absent") \
-                or any(rule_of(lab) and rule_evidence_query(rule_of(lab), lab)[0] for it in (job.get("items") or [job])
+                or any(rule_of(lab) and rule_evidence_query(cast(dict[str, Any], rule_of(lab)), lab)[0] for it in (job.get("items") or [job])
                        for lab in it.get("alert_labels") or []):
             extra.append("== The log lines behind the alert could NOT be retrieved: the cause is unknown.")
     elif core.DIGEST_EXTRAS is not None:
@@ -223,7 +240,7 @@ def _run_job(job, known, pool, dry_run=False, model=None, replay=False):
 JOB_META_MAX = 8000    # az incidensfejbe mentett munkaleiras (visszajatszashoz) legnagyobb merete
 
 
-def job_meta(job):
+def job_meta(job: dict[str, Any]) -> str:
     """Az incidens-munka visszajatszashoz szukseges resze (riasztas-elemek cimkekkel es detektorral, korrelacio) JSON-kent; ha tul hosszu,
     detektor nelkul, vegul csak a szovegekkel. -> str"""
     items = [{"text": redact(str(it.get("text", "")))[:300], "alert_labels": it.get("alert_labels") or [], "detector": it.get("detector")}
@@ -239,7 +256,7 @@ def job_meta(job):
     return json.dumps({"key": meta["key"], "items": [{"text": it["text"][:120]} for it in items], "partial": True}, ensure_ascii=False)[:JOB_META_MAX]
 
 
-def job_from_head(head):
+def job_from_head(head: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Egy tarolt digest / incidens fejebol a visszajatszhato munka. -> (job, megjegyzesek). A regi (alpha.39 elotti) incidensfejben
     nincs munkaleiras: ilyenkor csak a riasztas szovegei kerulnek be, a bizonyito sorok (cimkek, detektor) nem."""
     kind = head.get("kind")
@@ -292,7 +309,7 @@ def job_from_head(head):
     return job, notes
 
 
-def to_events(result):
+def to_events(result: dict[str, Any]) -> list[dict[str, Any]]:
     now = iso(utcnow())
     top = max_severity(result["issues"])
     parent = f"{result['kind']}-{now}"

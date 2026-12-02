@@ -4,14 +4,19 @@ A tesztek a gyujtest itt cserelik (prefilter.collect)."""
 import datetime as dt
 import json
 import re
+from collections.abc import Callable, Iterable
+from typing import Any
 
 import core
 import vlogs
 from core import iso, utcnow
 from knownrules import UNTIL_FMT
 
+Row = dict[str, Any]                 # egy VictoriaLogs-eredmenysor
+Raw = dict[str, list[Row]]           # a collect() kimenete (szakasz -> sorok)
 
-def cut(s, n):
+
+def cut(s: Any, n: int) -> str:
     s = re.sub(r"\s+", " ", str(s)).strip()
     return s if len(s) <= n else s[:n] + "..."
 
@@ -23,12 +28,12 @@ TS_PREFIX = re.compile(r"^(?:\[?<N>-<N>-<N>[ T]<N>:<N>:<N>(?:[.,]<N>)?(?:\+<N>:<
 DOCKER_ERR_RX = r'(?i)(error|fatal|panic|exception|traceback|critical|unhealthy|failed|denied|refused|timed out|timeout)'
 
 
-def strip_ts(msg):
+def strip_ts(msg: Any) -> str:
     m = re.sub(r"\s+", " ", str(msg)).strip()
     return TS_PREFIX.sub("", m) or m
 
 
-def docker_section(rows, max_containers=8, patterns=3, t_to=None):
+def docker_section(rows: Iterable[Row], max_containers: int = 8, patterns: int = 3, t_to: dt.datetime | None = None) -> list[str]:
     """Konteneronkent osszesites: hibajellegu sorok szama + a leggyakoribb mintak (sok kulonbozo sor = egy problema),
     t_to megadasakor az elso / utolso elofordulas a konteneren belul."""
     groups: dict = {}
@@ -54,7 +59,7 @@ def docker_section(rows, max_containers=8, patterns=3, t_to=None):
     return out
 
 
-def collect(t_from, t_to):
+def collect(t_from: dt.datetime, t_to: dt.datetime) -> Raw:
     """A modell bemenetehez szukseges nyers sorok egy idoablakra (VictoriaLogs-lekerdezesek)."""
     w = f"_time:[{iso(t_from)}, {iso(t_to)}]"
     return {
@@ -70,7 +75,7 @@ def collect(t_from, t_to):
     }
 
 
-def parse_ts(s):
+def parse_ts(s: Any) -> dt.datetime | None:
     """VictoriaLogs-idobelyeg (RFC3339, nanoszekundummal is) -> naiv UTC datetime vagy None."""
     m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", str(s or ""))
     if not m:
@@ -81,12 +86,12 @@ def parse_ts(s):
         return None
 
 
-def _ago(td):
+def _ago(td: dt.timedelta) -> str:
     m = int(td.total_seconds() // 60)
     return f"{m}m" if m < 120 else f"{m // 60}h"
 
 
-def timing(first, last, t_to):
+def timing(first: Any, last: Any, t_to: dt.datetime) -> str:
     """Rovid idoadat a modellnek: mikor fordult elo eloszor / utoljara, az ablak vegehez kepest (a 'tart meg' vs 'elmult' donteshez)."""
     t_end = t_to.replace(tzinfo=None) if getattr(t_to, "tzinfo", None) else t_to
     lt, ft = parse_ts(last), parse_ts(first)
@@ -102,11 +107,11 @@ def timing(first, last, t_to):
 FILTERED_SECTIONS = (("a", "host", "appname"), ("b", "_HOSTNAME", "SYSLOG_IDENTIFIER"), ("d", "host", "appname"))
 
 
-def row_text(x, hf, idf):
+def row_text(x: Row, hf: str, idf: str) -> str:
     return f"{x.get(hf, '')} | {x.get(idf, '')} | {x.get('_msg', '')}"
 
 
-def analyze_known(known, raw, samples=4, kept_top=15):
+def analyze_known(known: Any, raw: Raw, samples: int = 4, kept_top: int = 15) -> dict[str, Any]:
     """Szaraz futas: egy Known-dokumentum hatasa a nyers sorokon (szabalyonkenti talalatok, megmaradt sorok)."""
     noise = [{"index": i, "regex": rx.pattern, "patterns": 0, "lines": 0, "samples": []} for i, rx in enumerate(known.noise)]
     issues = {k["id"]: {"id": k["id"], "patterns": 0, "lines": 0, "samples": []} for k in known.issues}
@@ -156,13 +161,13 @@ def analyze_known(known, raw, samples=4, kept_top=15):
     }
 
 
-def informational(x):
+def informational(x: Row) -> bool:
     """Kuma/riasztas esemeny: informacios (notify: none vagy severity: info), nem hiba."""
     return x.get("appname") == "alert" and (str(x.get("commonLabels.notify", "")).lower() == "none"
                                             or str(x.get("commonLabels.severity", "")).lower() == "info")
 
 
-def severe_event(x):
+def severe_event(x: Row) -> bool:
     """Kuma/riasztas esemeny, amely magas sulyossagot alapozhat meg: Kuma 'down', vagy critical/high riasztas (nem informacios, nem
     feloldas). A warning szintu riasztas (pl. HomeAssistantErrors) maga is hibaszamlalas, nem bizonyitja a 'high'-ot."""
     msg = str(x.get("_msg", "")).lower()
@@ -190,13 +195,13 @@ SOURCES = ("syslog", "journald", "docker")
 _SECTION_OF = {"syslog": ("a", "host", "appname"), "journald": ("b", "_HOSTNAME", "SYSLOG_IDENTIFIER"), "docker": ("d", "host", "appname")}
 
 
-def norm_msg(s):
+def norm_msg(s: Any) -> str:
     """Az uzenet osszehasonlithato alakja: a szamok <N>, a kontener-idobelyeg-elotag nelkul, kisbetus, szokozok osszevonva
     (a VictoriaLogs collapse_nums kozelitese)."""
     return strip_ts(re.sub(r"\d+", "<N>", str(s or ""))).lower()
 
 
-def level_gate(source, level, msg):
+def level_gate(source: str, level: Any, msg: Any) -> tuple[bool | None, str]:
     """Atjut-e a sor a modell bemenetenek szint-szuron (collect lekerdezesei). -> (True | False | None, magyarazat)"""
     if source == "docker":
         ok = bool(re.search(DOCKER_ERR_RX, str(msg or "")))
@@ -217,14 +222,14 @@ def level_gate(source, level, msg):
     return ok, (f"journald PRIORITY {p} is 5 (notice) or more severe" if ok else f"journald PRIORITY {p} is above 5: only PRIORITY 0-5 reaches the model")
 
 
-def line_literal(msg):
+def line_literal(msg: Any) -> str:
     """A leghosszabb szamjegy nelkuli szakasz az uzenetbol (min. 6 jel) a celzott kereseshez, vagy ''."""
     parts = [p.strip(" \t:;,.=[](){}'\"") for p in re.split(r"\S*\d\S*", str(msg or ""))]
     best = max(parts, key=len, default="")
     return best[:120] if len(best) >= 6 else ""
 
 
-def count_line(source, host, ident, msg, hours):
+def count_line(source: str, host: str, ident: str, msg: Any, hours: float) -> dict[str, Any] | None:
     """Celzott, csak olvaso kereses: hanyszor szerepel a sor (hoszt + azonosito + a leghosszabb szoszerkezet) az ablakban, barmely szinten.
     -> {'hits', 'first', 'last'} vagy None (nincs mire keresni)."""
     lit = line_literal(strip_ts(msg) if source == "docker" else msg)
@@ -238,7 +243,9 @@ def count_line(source, host, ident, msg, hours):
     return {"hits": _int(r.get("hits")), "first": r.get("first"), "last": r.get("last"), "phrase": lit}
 
 
-def explain_line(known, host, ident, msg, source="syslog", level=None, raw=None, now=None, must_keep=(), lookup=None):
+def explain_line(known: Any, host: Any, ident: Any, msg: Any, source: str = "syslog", level: Any = None, raw: Raw | None = None,
+                 now: dt.datetime | None = None, must_keep: Iterable[Any] = (),
+                 lookup: Callable[[str, str, str, Any], dict[str, Any] | None] | None = None) -> dict[str, Any]:
     """Egy naplosor utja a napi osszefoglalo / incidens bemenetebe, a termeles sorrendjeben: szint-szuro -> zajszabaly -> snooze ->
     ismert ugy -> szakaszonkenti mintakorlat (raw megadasakor az elo ablak alapjan). Csak olvas. -> dict (steps, verdict, live)"""
     if source not in SOURCES:
@@ -248,7 +255,7 @@ def explain_line(known, host, ident, msg, source="syslog", level=None, raw=None,
     if source == "docker":
         tmpl = strip_ts(tmpl)
     text = f"{host} | {ident} | {tmpl}"
-    steps = []
+    steps: list[dict[str, Any]] = []
     outcome, summary = None, ""
 
     ok, why = level_gate(source, level, msg)
@@ -327,12 +334,12 @@ def explain_line(known, host, ident, msg, source="syslog", level=None, raw=None,
             "must_keep": mk, "live": live}
 
 
-def _explain_live(known, raw, source, host, ident, tmpl):
+def _explain_live(known: Any, raw: Raw, source: str, host: str, ident: str, tmpl: str) -> dict[str, Any]:
     """A sor helye az elo ablak modellnek gyujtott sorai kozott: megvan-e, hanyszor, es atjut-e a szakasz mintakorlatjan."""
     sec, hf, idf = _SECTION_OF[source]
     nt = norm_msg(tmpl)
 
-    def same(x):
+    def same(x: Row) -> bool:
         if str(x.get(hf, "")).lower() != host.lower() or str(x.get(idf, "")).lower() != ident.lower():
             return False
         rm = norm_msg(x.get("_msg", ""))
@@ -359,7 +366,7 @@ def _explain_live(known, raw, source, host, ident, tmpl):
     return res
 
 
-def _rank_hit(known, kept, source, host, ident, hit, hf, idf):
+def _rank_hit(known: Any, kept: list[Row], source: str, host: str, ident: str, hit: Row, hf: str, idf: str) -> dict[str, Any]:
     hits = hit.get("hits")
     timing_s = f", first {str(hit.get('first', ''))[:19]}, last {str(hit.get('last', ''))[:19]} UTC" if hit.get("last") else ""
     base = {"found": True, "hits": hits, "first": hit.get("first"), "last": hit.get("last")}
@@ -388,23 +395,23 @@ def _rank_hit(known, kept, source, host, ident, hit, hf, idf):
     return dict(base, capped=False, rank=rank, cap=cap, detail=f"seen {hits}x{timing_s}; reaches the model (rank {rank} of the top {cap})")
 
 
-def _int(v):
+def _int(v: Any) -> int:
     try:
         return int(v or 0)
     except (TypeError, ValueError):
         return 0
 
 
-def build_input(known, t_from, t_to, extra_lines=None, raw=None):
+def build_input(known: Any, t_from: dt.datetime, t_to: dt.datetime, extra_lines: list[str] | None = None, raw: Raw | None = None) -> str:
     """A modell bemenete egy idoablakra (a build-cases.ps1 megfeleloje)."""
     raw = raw or collect(t_from, t_to)
     a, b, c, e, d = raw["a"], raw["b"], raw["c"], raw["e"], raw["d"]
 
     supp_patterns = 0
     supp_lines = 0
-    known_hit = {}
+    known_hit: dict[Any, Any] = {}
 
-    def filt(rows, hf, idf):
+    def filt(rows: Iterable[Row], hf: str, idf: str) -> list[Row]:
         nonlocal supp_patterns, supp_lines
         keep = []
         for x in rows:
@@ -430,7 +437,7 @@ def build_input(known, t_from, t_to, extra_lines=None, raw=None):
     out.append("== Docker containers, error-like log lines (per container: total, top message patterns):")
     out.extend(docker_section(d, t_to=t_to))
 
-    def tm(x):
+    def tm(x: Row) -> str:
         s = timing(x.get("first"), x.get("last"), t_to)
         return f" ({s})" if s else ""
     out.append("== Syslog sources (HA, NAS, APs), notice+ (message pattern, count, timing):")

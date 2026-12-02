@@ -16,6 +16,8 @@ A renderelt fajl determinisztikus (ugyanabbol a dokumentumbol ugyanaz a szoveg);
 """
 import json
 import re
+from collections.abc import Mapping
+from typing import Any
 
 import core
 import logsql
@@ -35,18 +37,18 @@ KIND_FIELDS = {"count": {"query", "group_by", "threshold", "window_min"},
                "silence": {"query", "group_by", "window_min", "history_h", "min_total"},
                "absent": {"query", "window_min"},
                "raw": {"expr", "evidence"}}
-DEFAULTS = {"enabled": True, "interval_min": 1, "for_min": 0, "keep_firing_min": 0, "severity": "medium", "notify": "triage", "summary": "",
+DEFAULTS: dict[str, Any] = {"enabled": True, "interval_min": 1, "for_min": 0, "keep_firing_min": 0, "severity": "medium", "notify": "triage", "summary": "",
             "note": "", "group_by": [], "threshold": 1, "window_min": 5, "history_h": 24, "min_total": 20, "evidence": ""}
 INT_RANGES = {"interval_min": (1, 60), "for_min": (0, 1440), "keep_firing_min": (0, 10080), "threshold": (1, 1000000),
               "window_min": (1, 1440), "history_h": (1, 168), "min_total": (0, 1000000)}
 
 
-def _bare(s):
+def _bare(s: str) -> str:
     """A "..." szovegek kivagva (a szerkezetet a maradekon nezzuk)."""
     return re.sub(r'"(?:\\.|[^"\\])*"', '""', s)
 
 
-def check_summary(s):
+def check_summary(s: Any) -> str | None:
     """-> hibauzenet vagy None. Csak {{ $value }} es {{ $labels.<mezo> }}: a vmalert sablon mas fuggvenyei (pl. query) tiltottak."""
     if not isinstance(s, str) or len(s) > 300 or "\n" in s or "\r" in s:
         return "summary must be a single line of at most 300 characters"
@@ -59,7 +61,7 @@ def check_summary(s):
     return None
 
 
-def check_expr(e):
+def check_expr(e: Any) -> str | None:
     """Nyers LogsQL kifejezes: egy sor, kiegyensulyozott idezojel/zarojel, tartalmaz 'stats' csovet. NEM fut le. -> hibauzenet vagy None."""
     if not isinstance(e, str) or not e.strip():
         return "expr must be a non-empty LogsQL expression"
@@ -81,7 +83,7 @@ def check_expr(e):
     return None
 
 
-def validate(doc):
+def validate(doc: Any) -> list[str]:
     """-> hibak listaja (ures = ervenyes)."""
     if not isinstance(doc, dict):
         return ["the rules document must be a JSON object"]
@@ -163,13 +165,13 @@ def validate(doc):
     return errs
 
 
-def full(r):
+def full(r: Mapping[str, Any]) -> dict[str, Any]:
     out = dict(DEFAULTS)
     out.update(r)
     return out
 
 
-def expr(r):
+def expr(r: Mapping[str, Any]) -> str:
     """A vmalert-kifejezes (LogsQL) egy szabalyra."""
     r = full(r)
     if r["kind"] == "raw":
@@ -184,7 +186,7 @@ def expr(r):
     return f"_time:{r['window_min']}m ({q}) | stats count() as n | filter n:0"
 
 
-def default_summary(r):
+def default_summary(r: Mapping[str, Any]) -> str:
     r = full(r)
     parts = "".join(f" {g}={{{{ $labels.{g} }}}}" for g in r["group_by"] if r["kind"] != "raw")
     if r["kind"] == "count":
@@ -199,22 +201,22 @@ def default_summary(r):
 GROUP_PREFIX = "aiops-console-"
 
 
-def group_name(interval_min):
+def group_name(interval_min: Any) -> str:
     return f"{GROUP_PREFIX}{interval_min}m"
 
 
-def live_groups(doc):
+def live_groups(doc: dict[str, Any] | None) -> dict[str, list[str]]:
     """{csoportnev: [alertname, ...]} az ENGEDELYEZETT szabalyokra: ennek kell a vmalertben megjelennie a kiadas utan."""
     live = [full(r) for r in (doc or {}).get("rules", []) if full(r)["enabled"]]
     return {group_name(iv): [r["id"] for r in live if r["interval_min"] == iv] for iv in sorted({r["interval_min"] for r in live})}
 
 
-def _q(s):
+def _q(s: Any) -> str:
     """YAML dupla idezojeles szoveg: a JSON-szoveg ervenyes YAML (a sablonok es a kifejezesek biztonsagosan kerulnek bele)."""
     return json.dumps(s, ensure_ascii=False)
 
 
-def render(doc, rev=None):
+def render(doc: dict[str, Any], rev: Any = None) -> dict[str, Any]:
     """-> {"files": {FILE_NAME: szoveg}, "rules": engedelyezett szabalyok szama, "disabled": letiltottak szama}. ValueError, ha a dokumentum ervenytelen."""
     errs = validate(doc)
     if errs:
@@ -242,7 +244,7 @@ def render(doc, rev=None):
     return {"files": {FILE_NAME: "\n".join(lines) + "\n"}, "rules": len(live), "disabled": len(rules) - len(live)}
 
 
-def preview(doc, rev=None):
+def preview(doc: dict[str, Any], rev: Any = None) -> dict[str, Any]:
     """Az API-nak: hibak VAGY a renderelt fajl (sosem dob)."""
     errs = validate(doc)
     if errs:

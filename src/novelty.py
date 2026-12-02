@@ -13,12 +13,16 @@ percben egy osszefuggo, atfedes nelkuli ablakot dolgoz fel (a darabok vegei egym
 import datetime as dt
 import hashlib
 import re
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import prefilter
 import core
 import vlogs
 import lifecycle
+
+Row = dict[str, Any]                                   # minta / lelet (source, host, ident, level, tmpl, hits, ...)
+Source = tuple[str, str, str, str, str | None]          # (forras, szuro, hoszt-mezo, azonosito-mezo, szint-mezo)
 
 # (forras, szuro, hoszt-mezo, azonosito-mezo, szint-mezo)  - a collect() forrasaival egyezo szurok (az OPNsense zajos)
 SOURCES = (
@@ -66,7 +70,7 @@ _DECIMAL_RX = re.compile(r"(?<=<N>)\.\d+")                               # a col
 _NODE_RX = re.compile(r"(@<N>:)[0-9a-f]{1,3}(?=•)")                     # Matter csomopont/vegpont-azonosito: @<N>:1a•
 
 
-def normalize(tmpl):
+def normalize(tmpl: str) -> str:
     """A VictoriaLogs-sablon tovabbi egyszerusitese: szinkodok, elorehaladas-jelzok es tizedesek eltavolitasa/osszevonasa,
     veth<ID>, hexa azonositok -> <ID>, <szam>AM/PM -> <N>AM/PM."""
     t = tmpl.lstrip("﻿")
@@ -84,15 +88,15 @@ STATE: dict[str, Any] = {"mode": "off", "last_scan": None, "next_from": None, "b
          "learning_until": "", "last_new": 0, "last_spikes": 0}
 
 
-def _utc(s):
+def _utc(s: str) -> dt.datetime:
     return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
 
 
-def level_rank(level):
+def level_rank(level: Any) -> int:
     return LEVEL_NAMES.index(level) if level in LEVEL_NAMES else (4 if level == "error" else 6)
 
 
-def _level(src, raw, tmpl):
+def _level(src: str, raw: Any, tmpl: str) -> str:
     if src == "docker":
         return "error" if re.search(prefilter.DOCKER_ERR_RX, tmpl) else "info"
     if src == "journald":
@@ -103,7 +107,8 @@ def _level(src, raw, tmpl):
     return (raw or "info").lower()
 
 
-def _fetch(src, t_from, t_to, limit, with_times, timeout):
+def _fetch(src: Source, t_from: dt.datetime, t_to: dt.datetime, limit: int, with_times: bool,
+           timeout: float) -> tuple[list[Row], bool]:
     name, flt, hf, idf, lf = src
     by = ", ".join([hf, idf] + ([lf] if lf else []) + ["_msg"])
     agg = "count() as hits" + (", min(_time) as first, max(_time) as last" if with_times else "")
@@ -126,11 +131,11 @@ def _fetch(src, t_from, t_to, limit, with_times, timeout):
     return out, len(rows) >= limit
 
 
-def _key(r):
+def _key(r: Row) -> str:
     return hashlib.sha1(f"{r['source']}|{r['ident']}|{r['tmpl']}".encode("utf-8", "replace")).hexdigest()[:20]
 
 
-def _merge(rows):
+def _merge(rows: Iterable[Row]) -> dict[str, Row]:
     """Azonos kulcs (ugyanaz a sablon tobb hoszton) osszevonasa."""
     out: dict = {}
     for r in rows:
@@ -144,12 +149,12 @@ def _merge(rows):
     return out
 
 
-def _is_reportable(known, r, now):
+def _is_reportable(known: Any, r: Row, now: dt.datetime) -> bool:
     kind, _ = known.classify_idx(f"{r['host']} | {r['ident']} | {r['tmpl']}")  # a snooze-lejaratot maga szamolja
     return kind == "keep"
 
 
-def _migrate(store):
+def _migrate(store: Any) -> None:
     """Ha a sablonkepzes valtozott (NORM_VERSION), a tarolt mintak sablonjat ugyanugy egyszerusiti es ujrakulcsolja, hogy a valtozas
     ne dobjon fel ujra minden erintett mintat 'ujkent'. Egyszeri; hiba eseten a kovetkezo kor ujraprobalja."""
     if str(store.nov_meta("norm", "1")) == str(NORM_VERSION):
@@ -161,7 +166,7 @@ def _migrate(store):
 
 # ---------------------------------------------------------------- alapvonal feltoltese (elozmenybol)
 
-def _backfill_chunk(store, now):
+def _backfill_chunk(store: Any, now: dt.datetime) -> None:
     start = _utc(store.nov_meta("bf_start"))
     nxt = _utc(store.nov_meta("bf_next"))
     end = _utc(store.nov_meta("bf_end"))
@@ -190,7 +195,7 @@ def _backfill_chunk(store, now):
         store.nov_set_meta("bf_next", core.iso(stop))
 
 
-def _backfill_failed(store, now):
+def _backfill_failed(store: Any, now: dt.datetime) -> None:
     fails = int(store.nov_meta("bf_fails", "0") or 0) + 1
     store.nov_set_meta("bf_fails", fails)
     if fails >= MAX_BACKFILL_FAILS:
@@ -203,13 +208,13 @@ def _backfill_failed(store, now):
 
 # ---------------------------------------------------------------- elo feldolgozas
 
-def is_summary(finding):
+def is_summary(finding: Row) -> bool:
     """Osszesito lelet (nem egy konkret minta): ebbol nem keszulhet detektor vagy zajszabaly."""
     k = str(finding.get("key", ""))
     return k == "many" or k.startswith("rollup:")
 
 
-def reportable_new(new_c):
+def reportable_new(new_c: Iterable[Row]) -> list[Row]:
     """Az uj mintakbol a lelet-jeloltek (lasd a zajcsokkentes allandoit):
     1. a traceback-keretsorok kiesnek; 2. az info/notice szintu egyszeri sor kiesik (INFO_MIN_HITS);
     3. ha egy forrasbol ROLLUP_OVER-nel tobb info-minta maradt, helyettuk egy osszesito 'rollup:' lelet jon (peldakkal).
@@ -237,7 +242,8 @@ def reportable_new(new_c):
     return out
 
 
-def _process(store, known, rows, t_from, t_to, now, learning):
+def _process(store: Any, known: Any, rows: Iterable[Row], t_from: dt.datetime, t_to: dt.datetime, now: dt.datetime,
+             learning: bool) -> None:
     keyed = _merge(rows)
     existing = store.nov_patterns(keyed.keys())
     win_min = max(1.0, (t_to - t_from).total_seconds() / 60)
@@ -282,7 +288,7 @@ def _process(store, known, rows, t_from, t_to, now, learning):
     STATE["last_new"], STATE["last_spikes"] = len(new_c), len(spikes)
 
 
-def _scan(store, known, now):
+def _scan(store: Any, known: Any, now: dt.datetime) -> None:
     nf = _utc(store.nov_meta("next_from"))
     due = (now - dt.timedelta(seconds=VL_OFFSET_S)).replace(microsecond=0)
     if (due - nf).total_seconds() < core.CFG["NOVELTY_INTERVAL_MIN"] * 60:
@@ -305,7 +311,7 @@ def _scan(store, known, now):
     store.nov_autodismiss(core.iso(now - dt.timedelta(days=INFO_AUTO_DISMISS_DAYS)), SEVERE_LEVELS)
 
 
-def step(store, known, now=None):
+def step(store: Any, known: Any, now: dt.datetime | None = None) -> None:
     """A hatterszal minden korben hivja; maga donti el, kell-e dolgoznia. SOHA nem dob kivetelt."""
     now = now or core.utcnow()
     mode = core.CFG["NOVELTY_MODE"]
@@ -346,7 +352,7 @@ def step(store, known, now=None):
         core.log(f"novelty: unexpected error: {type(e).__name__}: {e}", key="novelty", event="novelty.error", level="error", error=type(e).__name__)
 
 
-def run_loop(store, get_known, period_s=20):
+def run_loop(store: Any, get_known: Callable[[], Any], period_s: float = 20) -> None:
     """A sajat szal ciklusa (a service_loop inditja). A step() sajat hibait elnyeli. Leall: lifecycle.stop_all()."""
     while not lifecycle.stopping():
         try:
@@ -356,13 +362,13 @@ def run_loop(store, get_known, period_s=20):
         lifecycle.sleep(period_s)
 
 
-def status(store):
+def status(store: Any) -> dict[str, Any]:
     c = store.nov_counts() if store is not None else {"patterns": 0, "open_findings": 0}
     return dict(STATE) | c | {"interval_min": core.CFG["NOVELTY_INTERVAL_MIN"], "spike_factor": core.CFG["NOVELTY_SPIKE_FACTOR"],
                               "spike_min": core.CFG["NOVELTY_SPIKE_MIN"]}
 
 
-def digest_lines(store, t_from, t_to, limit=10):
+def digest_lines(store: Any, t_from: dt.datetime, t_to: dt.datetime, limit: int = 10) -> list[str]:
     """A napi osszefoglalo bemenetenek szakasza: az ablakban talalt, meg nem elintezett leletek (sulyossag, majd gyakorisag szerint)."""
     if store is None or core.CFG["NOVELTY_MODE"] != "report":
         return []

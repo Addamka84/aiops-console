@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import aiops
@@ -36,15 +37,15 @@ POLL_S = 2
 _OK_RX = re.compile(r"^vmalert_config_last_reload_successful\s+(\S+)\s*$", re.M)
 
 
-def configured():
+def configured() -> bool:
     return bool(core.CFG.get("VMALERT_URL") and core.CFG.get("RULES_DIR"))
 
 
-def enabled():
+def enabled() -> bool:
     return configured() and core.CFG.get("RULES_SYNC") == "on"
 
 
-def _set(state, message, **kw):
+def _set(state: str, message: Any, **kw: Any) -> dict[str, Any]:
     with _STATE_LOCK:
         STATE.update(state=state, message=str(message)[:500], ts=core.iso(core.utcnow()), **kw)
         snap = dict(STATE)
@@ -52,7 +53,7 @@ def _set(state, message, **kw):
     return snap
 
 
-def status():
+def status() -> dict[str, Any]:
     with _STATE_LOCK:
         out = dict(STATE)
     out.update(configured=configured(), sync=core.CFG.get("RULES_SYNC", "off"))
@@ -60,29 +61,29 @@ def status():
 
 
 # ---------------------------------------------------------------- vmalert
-def _vm(method, path, timeout=10):
+def _vm(method: str, path: str, timeout: float = 10) -> tuple[int, str]:
     req = urllib.request.Request(core.CFG["VMALERT_URL"].rstrip("/") + path, data=b"" if method == "POST" else None, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, r.read().decode("utf-8", "replace")
 
 
-def _reload():
+def _reload() -> None:
     st, _ = _vm("POST", "/-/reload")
     if st >= 300:
         raise OSError(f"reload answered HTTP {st}")
 
 
-def _reload_ok():
+def _reload_ok() -> bool | None:
     """True / False a vmalert_config_last_reload_successful metrikabol; None, ha a metrika nincs."""
     _, text = _vm("GET", "/metrics")
     m = _OK_RX.search(text)
     return None if not m else m.group(1) == "1"
 
 
-def vm_groups():
+def vm_groups() -> dict[str, dict[Any, dict[str, Any]]]:
     """{csoport: {szabaly: {"health", "error", "state"}}} a SAJAT (aiops-console-*) csoportokra, az elo vmalertbol."""
     _, body = _vm("GET", "/api/v1/rules")
-    out = {}
+    out: dict[str, dict[Any, dict[str, Any]]] = {}
     for g in (json.loads(body).get("data") or {}).get("groups") or []:
         if str(g.get("name", "")).startswith(rules.GROUP_PREFIX):
             out[g["name"]] = {r.get("name"): {"health": r.get("health", ""), "error": r.get("lastError", ""), "state": r.get("state", "")}
@@ -90,7 +91,7 @@ def vm_groups():
     return out
 
 
-def verify(expected, timeout_s):
+def verify(expected: Mapping[str, Iterable[Any]] | None, timeout_s: float) -> tuple[bool | None, str]:
     """A reload utan: a vmalert a vart csoportokat tartalmazza (expected = {csoport: [szabaly]}; None = csak a reload sikeressege szamit),
     a reload sikeres volt, es egy szabaly sem 'err' allapotu. -> (ok, uzenet); ok=None: leallitas szakitotta meg (nincs eredmeny)."""
     t0 = time.monotonic()
@@ -122,7 +123,7 @@ def verify(expected, timeout_s):
 
 
 # ---------------------------------------------------------------- fajl
-def _write(path, text):
+def _write(path: str, text: str | None) -> None:
     """text=None: a fajl torlese. Atomi csere: a vmalert sosem lat fel-iras kozepi fajlt."""
     if text is None:
         try:
@@ -137,7 +138,7 @@ def _write(path, text):
     os.replace(tmp, path)
 
 
-def _read(path):
+def _read(path: str) -> str | None:
     try:
         with open(path, encoding="utf-8") as f:
             return f.read()
@@ -150,7 +151,7 @@ DRY_TIMEOUT_S = 20
 DRY_MAX_BYTES = 2_000_000
 
 
-def _dry_span_min(r):
+def _dry_span_min(r: dict[str, Any]) -> Any:
     """A szaraz futtatas idoablaka percben: amit a vmalert egy kiertekeleskor nez (a raw-nal a csoport intervalluma, mert a vmalert ennyit ad)."""
     if r["kind"] == "silence":
         return r["history_h"] * 60
@@ -159,7 +160,7 @@ def _dry_span_min(r):
     return max(1, r["interval_min"])
 
 
-def dry_run(doc):
+def dry_run(doc: dict[str, Any]) -> str | None:
     """Minden engedelyezett szabaly kifejezese lefut a VictoriaLogson, a vmalert-kiertekeles idoablakara korlatozva (start/end), sorkorlattal es
     valaszmeret-korlattal (audit M3). Elutasitas: a VictoriaLogs hibat ad, tul sok eredmenysor jon, a valasz tul nagy, VAGY idotullepes
     (korabban az idotullepes atment: egy percenkent futo, 20 mp-nel lassabb szabaly a vmalertet es a VictoriaLogs-ot is terhelne). -> hibauzenet vagy None."""
@@ -188,7 +189,7 @@ def dry_run(doc):
 
 
 # ---------------------------------------------------------------- kiadas
-def apply(doc, rev, force=False):
+def apply(doc: dict[str, Any], rev: Any, force: bool = False) -> dict[str, Any]:
     """Egy dokumentum kiadasa. -> az allapot (STATE masolata)."""
     with _LOCK:
         if not enabled():
@@ -235,7 +236,7 @@ def apply(doc, rev, force=False):
         return _set("error", f"revision {rev} not applied: {why}.{restored}", rev=rev)
 
 
-def kick(store, force=False):
+def kick(store: Any, force: bool = False) -> None:
     """Hatterszalban kiadja a mentett 'rules' dokumentum aktualis revizijat (egyszerre egy szal; kozben erkezo ujabb kerest is kiszolgal)."""
     with _kick_lock:
         _worker["again"] = True
@@ -249,7 +250,7 @@ def kick(store, force=False):
         _worker["thread"] = lifecycle.start(_run, "rules-sync", args=(store,))
 
 
-def _run(store):
+def _run(store: Any) -> None:
     while True:
         with _kick_lock:
             if not _worker["again"] or lifecycle.stopping():

@@ -11,14 +11,16 @@ Szabalyok:
 Konfliktusnal nincs automatikus eredmeny (az ember kenyszerithet: a javaslat sajat tartalma irja felul az aktualisat).
 """
 
+from typing import Any
+
 _MISSING = object()
 
 
-def _eq(a, b):
+def _eq(a: Any, b: Any) -> bool:
     return a == b
 
 
-def _list_merge(base, cur, prop, path, conflicts):
+def _list_merge(base: Any, cur: Any, prop: Any, path: str, conflicts: list[str]) -> list[Any]:
     base, cur, prop = list(base or []), list(cur or []), list(prop or [])
     added = [x for x in prop if x not in base]
     removed = [x for x in base if x not in prop]
@@ -35,7 +37,7 @@ def _list_merge(base, cur, prop, path, conflicts):
     return out
 
 
-def _merge(base, cur, prop, path, conflicts):
+def _merge(base: Any, cur: Any, prop: Any, path: str, conflicts: list[str]) -> Any:
     if _eq(prop, base):
         return cur
     if _eq(cur, base) or _eq(cur, prop):
@@ -70,7 +72,7 @@ def _merge(base, cur, prop, path, conflicts):
     return cur
 
 
-def merge3(base, cur, prop):
+def merge3(base: Any, cur: Any, prop: Any) -> tuple[Any, list[str]]:
     """-> (osszefesult dokumentum, [konfliktus-utak]). Konfliktusnal az osszefesult dokumentum nem hasznalhato."""
     conflicts: list = []
     merged = _merge(base, cur, prop, "", conflicts)

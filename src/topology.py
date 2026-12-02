@@ -11,6 +11,8 @@ criticality (low|normal|high), note.
 """
 import ipaddress
 import re
+from collections.abc import Iterable
+from typing import Any
 
 KINDS = ("host", "container", "network", "service", "device")
 DEP_TYPES = ("network", "storage", "dns", "mqtt", "power", "runtime", "data", "auth", "other")
@@ -21,7 +23,7 @@ _FIELDS = {"id", "name", "kind", "ip", "role", "aliases", "runs_on", "depends_on
 _CRIT_RANK = {"high": 0, "normal": 1, "low": 2}
 
 
-def validate(doc):
+def validate(doc: Any) -> list[str]:
     """-> hibak listaja (ures = ervenyes)."""
     if not isinstance(doc, dict):
         return ["the topology document must be a JSON object"]
@@ -98,8 +100,8 @@ def validate(doc):
 
 
 class Topology:
-    def __init__(self, doc=None):
-        self.assets = {}
+    def __init__(self, doc: dict[str, Any] | None = None) -> None:
+        self.assets: dict[str, dict[str, Any]] = {}
         for a in (doc or {}).get("assets", []):
             self.assets[a["id"]] = a
         self.keys: dict = {}  # kisbetus nev / alias / ip -> id
@@ -119,14 +121,14 @@ class Topology:
         keys = sorted(self.keys, key=len, reverse=True)
         self._rx = re.compile(r"(?<![A-Za-z0-9_.-])(?:%s)(?![A-Za-z0-9_-])" % "|".join(re.escape(k) for k in keys), re.I) if keys else None
 
-    def __bool__(self):
+    def __bool__(self) -> bool:
         return bool(self.assets)
 
-    def find(self, name):
+    def find(self, name: Any) -> str | None:
         """Egy konkret nev / alias / IP -> eszkoz id (vagy None)."""
         return self.keys.get(str(name).strip().lower()) or self.keys.get(str(name).strip())
 
-    def match(self, texts, limit=8):
+    def match(self, texts: Iterable[str | None], limit: int = 8) -> list[str]:
         """Szovegekben (elsobbseg szerint rendezve) elofordulo eszkozok id-i, az elso elofordulas sorrendjeben."""
         out: list = []
         if not self._rx:
@@ -140,10 +142,10 @@ class Topology:
                         return out
         return out
 
-    def _nm(self, aid):
+    def _nm(self, aid: str) -> str:
         return self.assets[aid].get("name") or aid
 
-    def _line(self, aid):
+    def _line(self, aid: str) -> str:
         a = self.assets[aid]
         head = f"{self._nm(aid)} ({a['kind']}" + (f", {a['ip']}" if a.get("ip") else "") + ")"
         if a.get("role"):
@@ -164,7 +166,7 @@ class Topology:
                 + (f" | needed by: {', '.join(shown)}{extra}" if shown else "")
                 + (f" | runs: {', '.join(hosted)}{hextra}" if hosted else ""))
 
-    def section(self, seeds, max_lines=22, max_chars=2600):
+    def section(self, seeds: Iterable[str], max_lines: int = 22, max_chars: int = 2600) -> list[str]:
         """A bemenet szakasza: a kert eszkozok + mitol fuggnek (2 szint) + mi fugg toluk (1 szint, a sorban). [] ha nincs mit."""
         order = [s for s in seeds if s in self.assets]
         if not order:
@@ -191,7 +193,7 @@ class Topology:
         return ["== Topology (devices involved, IPs, roles and dependencies; 'depends on' = what it needs, 'needed by' = what breaks if it fails):"] + lines
 
 
-def coverage(topo, seen):
+def coverage(topo: Topology, seen: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """seen: [{"name", "kind": host|container, "host", "source", "lines"}] a naplokbol.
     -> {"unknown": a naplokban latott, de a topologiaban nem szereplo nevek, "silent": a topologiaban szereplo host/container eszkozok,
     amelyek a naplokban nem latszanak}."""

@@ -7,6 +7,11 @@ Csak olvas a tobbi modulbol; az aktiv dokumentumot a runtime allitja (set_active
 import datetime as dt
 import re
 import threading
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from topology import Topology
 
 MAX_WINDOWS = 50
 MAX_HOURS = 7 * 24
@@ -16,7 +21,7 @@ _LOCK = threading.Lock()
 _ACTIVE: dict = {"windows": []}
 
 
-def parse_ts(v):
+def parse_ts(v: Any) -> dt.datetime | None:
     if not isinstance(v, str):
         return None
     try:
@@ -25,11 +30,11 @@ def parse_ts(v):
         return None
 
 
-def fmt_ts(t):
+def fmt_ts(t: dt.datetime) -> str:
     return t.strftime(TS_FMT)
 
 
-def resolve_target(topo, t):
+def resolve_target(topo: "Topology | None", t: Any) -> str | None:
     """Egy celpont (id, nev vagy alias) -> topologiai eszkoz-id vagy None."""
     if not topo:
         return None
@@ -44,7 +49,7 @@ def resolve_target(topo, t):
     return None
 
 
-def validate(doc, topo=None, now=None):
+def validate(doc: Any, topo: "Topology | None" = None, now: dt.datetime | None = None) -> list[str]:
     """-> hibak listaja. A celpontoknak a topologiaban kell lenniuk, ha van topologia (kulonben a szoveges egyezes szamit)."""
     if not isinstance(doc, dict):
         return ["the document must be a JSON object"]
@@ -91,15 +96,16 @@ def validate(doc, topo=None, now=None):
     return errs
 
 
-def set_active(doc):
+def set_active(doc: dict[str, Any] | None) -> None:
     with _LOCK:
         _ACTIVE["windows"] = list((doc or {}).get("windows", []))
 
 
-def expanded(topo, w):
+def expanded(topo: "Topology | None", w: dict[str, Any]) -> tuple[set[str], set[str]]:
     """Egy ablak celpontjai topologiai id-kent (+ a fuggok, ha include_dependents) es a fel nem oldott szoveges celpontok."""
     import correlation
-    ids, texts = set(), set()
+    ids: set[str] = set()
+    texts: set[str] = set()
     for t in w.get("targets", []):
         aid = resolve_target(topo, t)
         if aid is None:
@@ -111,7 +117,7 @@ def expanded(topo, w):
     return ids, texts
 
 
-def active(now=None):
+def active(now: dt.datetime | None = None) -> list[dict[str, Any]]:
     now = now or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
     with _LOCK:
         ws = list(_ACTIVE["windows"])
@@ -123,7 +129,8 @@ def active(now=None):
     return out
 
 
-def match(topo, text, label_values=(), cis=None, now=None):
+def match(topo: "Topology | None", text: Any, label_values: Iterable[Any] = (), cis: Iterable[str] | None = None,
+          now: dt.datetime | None = None) -> dict[str, Any] | None:
     """Egy riasztas / detektor-talalat eszkozei egy aktiv ablakba esnek-e? -> az ablak (dict) vagy None.
     cis: a mar feloldott topologiai eszkozok (ha nincs megadva, a szovegbol es a cimke-ertekekbol oldjuk fel)."""
     ws = active(now)
@@ -142,7 +149,7 @@ def match(topo, text, label_values=(), cis=None, now=None):
     return None
 
 
-def views(topo, doc, now=None):
+def views(topo: "Topology | None", doc: dict[str, Any] | None, now: dt.datetime | None = None) -> list[dict[str, Any]]:
     """A UI-nak: ablakonkent allapot (active / upcoming / ended) es a tenyleges lefedett eszkozok."""
     now = now or dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
     out = []
@@ -151,5 +158,5 @@ def views(topo, doc, now=None):
         state = "active" if s and e and s <= now < e else "upcoming" if s and s > now else "ended"
         ids, texts = expanded(topo, w)
         out.append(dict(w, state=state, covers=sorted(ids) + sorted(texts),
-                        remaining_s=int((e - now).total_seconds()) if state == "active" else 0))
+                        remaining_s=int((cast(dt.datetime, e) - now).total_seconds()) if state == "active" else 0))
     return out

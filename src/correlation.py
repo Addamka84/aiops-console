@@ -10,14 +10,17 @@ nem bizonyitek, ezert pl. ket kulonbozo HA-integracio hibaja nem vonodik ossze.
 A modell semmit nem dont ebben: csak megfogalmazza az eredmenyt (a bemenetben a gyokerok-jelolt hipotezisnek van jelolve).
 """
 from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from typing import Any
+
+Items = list[dict[str, Any]]    # riasztas-elemek (ts, cis, ...)
 
 DEPTH = 3
 JOIN_TH = 0.55
 MIN_ROOT_DEPS = 2      # gyokerok-hipotezis csak akkor, ha legalabb ennyi FUGGO eszkoz riasztasat magyarazza
 
 
-def _hub(topo, ci, hub_fanout):
+def _hub(topo: Any, ci: str, hub_fanout: int) -> bool:
     return len(topo_down(topo, ci, 2)) > hub_fanout
 
 
@@ -26,10 +29,11 @@ def _hub(topo, ci, hub_fanout):
 PROPAGATES = {"network", "power", "runtime"}
 
 
-def _bfs(adj, start, depth, direction):
-    seen, frontier = {}, [(start, False)]
+def _bfs(adj: dict[str, Any], start: str, depth: int, direction: str) -> dict[str, int]:
+    seen: dict[str, int] = {}
+    frontier: list[tuple[str, bool]] = [(start, False)]
     for d in range(1, depth + 1):
-        nxt = []
+        nxt: list[tuple[str, bool]] = []
         for x, flag in frontier:
             for y, t in adj.get(x, ()):
                 if y == start or y in seen:
@@ -48,36 +52,37 @@ def _bfs(adj, start, depth, direction):
     return seen
 
 
-def topo_up(topo, ci, depth=DEPTH):
+def topo_up(topo: Any, ci: str, depth: int = DEPTH) -> dict[str, int]:
     return _bfs(topo.up, ci, depth, "up")
 
 
-def topo_down(topo, ci, depth=DEPTH):
+def topo_down(topo: Any, ci: str, depth: int = DEPTH) -> dict[str, int]:
     return _bfs(topo.down, ci, depth, "down")
 
 
-def resolve_cis(topo, texts, limit=6):
+def resolve_cis(topo: Any, texts: Iterable[str | None], limit: int = 6) -> list[str]:
     """Szovegekbol (riasztas-szoveg, cimkek ertekei) a topologia eszkozei, az elso elofordulas sorrendjeben."""
     if not topo:
         return []
     return topo.match([t for t in texts if t], limit=limit)
 
 
-def new_cache():
+def new_cache() -> dict[str, dict[str, Any]]:
     """A relation() gyorsitotara egy klaszterezesi futashoz: az 'up' bejaras (topo_up) es a hub-szamitas eszkozonkent egyszer."""
     return {"up": {}, "hub": {}}
 
 
-def relation(topo, a_cis, b_cis, hub_fanout=25, cache=None):
+def relation(topo: Any, a_cis: Sequence[str], b_cis: Sequence[str], hub_fanout: int = 25,
+             cache: dict[str, dict[str, Any]] | None = None) -> float:
     """Ket elem (eszkozlistak) kozotti kapcsolat erőssege 0..1. A cache (new_cache()) csak gyorsit: az eredmeny ugyanaz."""
     cache = cache if cache is not None else new_cache()
 
-    def up(ci):
+    def up(ci: str) -> dict[str, int]:
         if ci not in cache["up"]:
             cache["up"][ci] = topo_up(topo, ci)
         return cache["up"][ci]
 
-    def hub(ci):
+    def hub(ci: str) -> bool:
         if ci not in cache["hub"]:
             cache["hub"][ci] = _hub(topo, ci, hub_fanout)
         return cache["hub"][ci]
@@ -102,12 +107,12 @@ def relation(topo, a_cis, b_cis, hub_fanout=25, cache=None):
     return best
 
 
-def cluster_pairwise(topo, items, window_s=600, hub_fanout=25):
+def cluster_pairwise(topo: Any, items: Items, window_s: float = 600, hub_fanout: int = 25) -> list[list[int]]:
     """REFERENCIA (a regi, paronkenti O(n^2) algoritmus): a tesztek ezzel igazoljak, hogy a gyors cluster() azonos eredmenyt ad."""
     n = len(items)
     parent = list(range(n))
 
-    def find(i):
+    def find(i: int) -> int:
         while parent[i] != i:
             parent[i] = parent[parent[i]]
             i = parent[i]
@@ -119,13 +124,13 @@ def cluster_pairwise(topo, items, window_s=600, hub_fanout=25):
                 continue
             if relation(topo, items[i]["cis"], items[j]["cis"], hub_fanout, cache) >= JOIN_TH:
                 parent[find(i)] = find(j)
-    groups = defaultdict(list)
+    groups: defaultdict[int, list[int]] = defaultdict(list)
     for i in range(n):
         groups[find(i)].append(i)
     return sorted(groups.values(), key=lambda g: g[0])
 
 
-def cluster(topo, items, window_s=600, hub_fanout=25):
+def cluster(topo: Any, items: Items, window_s: float = 600, hub_fanout: int = 25) -> list[list[int]]:
     """items: [{"ts", "cis", ...}] -> list of index lists (egy lista = egy incidens). Idoben (window_s) es a topologiaban rokon elemek egyutt.
     Gyors valtozat (az eredmeny azonos a cluster_pairwise()-szel): a kapcsolat csak az eszkozlistak HALMAZAITOL fugg, ezert az azonos halmazu elemeket egyben
     kezeli: a relation() csak a KULONBOZO halmaz-parokra fut (gyorsitotarral), az idoablakos osszevonast pedig rendezett lista + ketmutatos soprés
@@ -133,15 +138,15 @@ def cluster(topo, items, window_s=600, hub_fanout=25):
     n = len(items)
     parent = list(range(n))
 
-    def find(i):
+    def find(i: int) -> int:
         while parent[i] != i:
             parent[i] = parent[parent[i]]
             i = parent[i]
         return i
 
-    def union(i, j):
+    def union(i: int, j: int) -> None:
         parent[find(i)] = find(j)
-    by_set = defaultdict(list)
+    by_set: defaultdict[frozenset[str], list[int]] = defaultdict(list)
     for i, it in enumerate(items):
         if it["cis"]:
             by_set[frozenset(it["cis"])].append(i)
@@ -173,15 +178,15 @@ def cluster(topo, items, window_s=600, hub_fanout=25):
                     for j in range(max(lo, prev_r - 1), hi - 1):
                         union(lb[j], lb[j + 1])
                     prev_r = hi
-    groups = defaultdict(list)
+    groups: defaultdict[int, list[int]] = defaultdict(list)
     for i in range(n):
         groups[find(i)].append(i)
     return sorted(groups.values(), key=lambda g: g[0])
 
 
-def analyze(topo, items, hub_fanout=25):
+def analyze(topo: Any, items: Items, hub_fanout: int = 25) -> dict[str, Any]:
     """Egy csomo gyokerok-jelolt elemzese. -> dict (alerts, cis, root, confidence, alternatives, suspected_dependency, impacted)."""
-    cis = []
+    cis: list[str] = []
     for it in items:
         for c in it["cis"]:
             if c not in cis:
@@ -198,7 +203,7 @@ def analyze(topo, items, hub_fanout=25):
             count[c] += 1
     tops = [c for c in cis if not any(a in cset for a in topo_up(topo, c))]
 
-    def explained(c):
+    def explained(c: str) -> int:
         return 1 + sum(1 for d in topo_down(topo, c) if d in cset)
     ranked = sorted(tops, key=lambda c: (-explained(c), -count[c], first[c], c))
     root = ranked[0]
@@ -221,7 +226,7 @@ def analyze(topo, items, hub_fanout=25):
     return info
 
 
-def describe(topo, info):
+def describe(topo: Any, info: dict[str, Any]) -> list[str]:
     """A modell bemenetenek sorai a gyokerok-jelolt hipotezisrol (a nevek a topologiabol)."""
     if not info.get("root"):
         return []

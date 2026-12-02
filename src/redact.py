@@ -6,6 +6,9 @@ user:jelszo, Azure/SAS kapcsolati sztring, Cookie fejlec, szolgaltatoi tokenek (
 hosszu veletlen tokenek). Egy ismeretlen alaku titkot nem fog meg: a naplo szovege ettol meg nem megbizhato adat.
 """
 import re
+from typing import Any, TypeVar, overload
+
+_T = TypeVar("_T")
 
 _RX_PRIVKEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)", re.S)
 _RX_PUTTY = re.compile(r"PuTTY-User-Key-File-\d.*?(Private-MAC:\s*\S+|$)", re.S)
@@ -30,7 +33,13 @@ _RX_LONG = re.compile(r"(?<![A-Za-z0-9_/.-])(?=[A-Za-z0-9_+=-]*\d)(?=[A-Za-z0-9_
 _RX_HEX = re.compile(r"(?<![A-Za-z0-9_/.-])(?=[0-9a-fA-F]*\d)(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{32,39}(?![A-Za-z0-9_/.-])")
 
 
-def redact(text):
+@overload
+def redact(text: str) -> str: ...
+@overload
+def redact(text: _T) -> _T: ...
+
+
+def redact(text: Any) -> Any:
     """Titkok es hozzaferesi azonositok kiszurese. Nem-szoveget valtozatlanul ad vissza."""
     if not isinstance(text, str):
         return text
@@ -50,7 +59,7 @@ def redact(text):
     return _RX_HEX.sub("<redacted-token>", t)
 
 
-def redact_obj(o):
+def redact_obj(o: Any) -> Any:
     """redact() rekurzivan szotarra / listara / szovegre (a kulcsokat nem szuri)."""
     if isinstance(o, str):
         return redact(o)

@@ -8,12 +8,14 @@ Elvek: (1) a naplo/riasztas szoveg ADAT, nem utasitas: a modell kimenete szerkez
 (4) 'off' modban nincs modellhivas; (5) a sajat szalan fut, a modell elerhetetlensege nem akasztja a triazst.
 A kulcs csak kornyezeti valtozo (SUPERVISOR_KEY), nem kerul beallitasba, jelentesbe, naploba.
 """
+import datetime as dt
 import hashlib
 import http.client
 import json
 import re
 import threading
 import time
+from collections.abc import Callable, Container, Iterable, Sequence
 from typing import Any
 
 import aiops
@@ -25,6 +27,7 @@ import vlogs
 import lifecycle
 import logsql
 import metrics
+from store import Store
 
 RUN_NOW = threading.Event()       # a konzol "Run now" parancsa felebreszti a ciklust
 lifecycle.on_stop(RUN_NOW)
@@ -93,33 +96,33 @@ class ModelError(Exception):
 from redact import redact, redact_obj  # noqa: E402,F401
 
 
-def _day(now=None):
+def _day(now: dt.datetime | None = None) -> str:
     return (now or core.utcnow()).strftime("%Y-%m-%d")
 
 
-def tokens_today(store, now=None):
+def tokens_today(store: Store, now: dt.datetime | None = None) -> int:
     day, _, n = store.nov_meta("sup_tokens", "").partition(":")
     return int(n) if day == _day(now) and n.isdigit() else 0
 
 
-def add_tokens(store, n, now=None):
+def add_tokens(store: Store, n: int, now: dt.datetime | None = None) -> None:
     store.nov_set_meta("sup_tokens", f"{_day(now)}:{tokens_today(store, now) + max(0, int(n))}")
 
 
-def budget_left(store, now=None):
+def budget_left(store: Store, now: dt.datetime | None = None) -> int:
     return core.CFG["SUPERVISOR_MAX_TOKENS_PER_DAY"] - tokens_today(store, now)
 
 
-def est_tokens(*texts):
+def est_tokens(*texts: str) -> int:
     return sum(len(t) for t in texts) // 4 + 1
 
 
 # ---------------------------------------------------------------- adatgyujtes (csak olvaso)
 
-def snapshot(store, now=None):
+def snapshot(store: Store, now: dt.datetime | None = None) -> dict[str, Any]:
     """A modell bemenete: a szolgaltatas allapota az elmult WINDOW_H orara. Sosem dob kivetelt (a hiany jelezve van a mezoben)."""
     now = now or core.utcnow()
-    snap = {"window_hours": WINDOW_H, "now": core.iso(now), "novelty": {}, "alerts": [], "incident": None, "proposals": {},
+    snap: dict[str, Any] = {"window_hours": WINDOW_H, "now": core.iso(now), "novelty": {}, "alerts": [], "incident": None, "proposals": {},
             "notes": ["novelty.known_patterns_baseline is the size of the learned baseline of known log patterns, NOT a number of findings or problems.",
                       "novelty.open_findings are unreviewed new-pattern / rate-spike findings (mostly harmless); they are not incidents.",
                       "Proposals with status approved are changes that were already applied; only status pending waits for a decision.",
@@ -148,7 +151,7 @@ def snapshot(store, now=None):
 _RX_ALERT = re.compile(r"^\[(FIRING|RESOLVED)\]\s+(\S+)")
 
 
-def rule_report(snap):
+def rule_report(snap: dict[str, Any]) -> dict[str, Any]:
     """Determinisztikus jelentes a pillanatkepbol (modell nelkul): a mock modell es a koltsegkeret-tullepes tartaleka."""
     findings = []
     fired: dict = {}
@@ -181,11 +184,11 @@ def rule_report(snap):
 class OpenAIModel:
     """OpenAI-kompatibilis /v1/chat/completions (vLLM, NIM, llama.cpp-szerver...). Kulon vegpont/modell/kulcs a triazs-modelltol."""
 
-    def __init__(self, url, model, key, timeout, max_out=4000, reasoning=""):
+    def __init__(self, url: str, model: str, key: str, timeout: float, max_out: int = 4000, reasoning: str = "") -> None:
         self.url, self.name, self.key, self.timeout = url, model, key, timeout
         self.max_out, self.reasoning = max_out, reasoning
 
-    def complete(self, system, user):
+    def complete(self, system: str, user: str) -> tuple[str, int]:
         base = {"model": self.name, "temperature": 0.1, "max_tokens": self.max_out,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         if self.reasoning:   # gondolkodo modellek (pl. gpt-oss): a gondolkodas melysege; csak ha be van allitva (nem minden szerver ismeri)
@@ -220,10 +223,10 @@ class OllamaModel:
     """Nativ Ollama /api/chat: a kontextus (num_ctx) es a gondolkodas (think) megadhato. Az OpenAI-kompatibilis /v1 utnal az Ollama a modell
     alap kontextusat (gyakran 4096) hasznalja, es a bemenetet csendben csonkitja: ezert Ollama-hoz ez a javasolt."""
 
-    def __init__(self, url, model, timeout, num_ctx, max_out, reasoning=""):
+    def __init__(self, url: str, model: str, timeout: float, num_ctx: int, max_out: int, reasoning: str = "") -> None:
         self.url, self.name, self.timeout, self.num_ctx, self.max_out, self.reasoning = url, model, timeout, num_ctx, max_out, reasoning
 
-    def complete(self, system, user):
+    def complete(self, system: str, user: str) -> tuple[str, int]:
         body = {"model": self.name, "stream": False, "format": REPORT_SCHEMA,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "options": {"temperature": 0.1, "num_ctx": self.num_ctx, "num_predict": self.max_out}}
@@ -246,7 +249,7 @@ class OllamaModel:
         return content, tokens
 
 
-def make_model():
+def make_model() -> "Model":
     api = core.CFG["SUPERVISOR_API"]
     if api == "mock":
         return MockModel()
@@ -264,7 +267,7 @@ def make_model():
 
 # ---------------------------------------------------------------- feladat-bemenetek (csak olvaso)
 
-def noise_input(store):
+def noise_input(store: Store) -> tuple[dict[str, Any], dict[str, str], list[tuple[str, str]]]:
     """Nyitott novelty-leletek a zajkarbantartashoz. -> (bemenet, {ref: sablon}, [(szint, sablon)] az osszes nyitott leletrol)
     A mar zajnak / szuneteltetesnek / ismert ugynek minosulo leletek (a regi nyitott leletek a szabaly felvetele elott keletkeztek) nem kerulnek
     a modellhez: nincs ertelme ujra zajt javasolni rajuk (kvotat fogyasztana); a vedelmek kontextusa viszont az OSSZES nyitott lelet marad."""
@@ -277,7 +280,7 @@ def noise_input(store):
     fresh = [f for f in rows if known is None or known.classify_idx(f"{f['host']} | {f['ident']} | {f['tmpl']}")[0] == "keep"]
     if adv.enabled():
         # Tanacsado: a legvaloszinubb zaj kerul a modell elé (a feladat eloszuresi vedelmei valtozatlanok); modell nelkul a sorrend marad.
-        sc = {f["id"]: adv.score(f, known) for f in fresh}
+        sc: dict[Any, Any] = {f["id"]: adv.score(f, known) for f in fresh}
         if any(sc.values()):
             fresh.sort(key=lambda f: -(sc[f["id"]][0] if sc[f["id"]] else -1e9))
     fresh = fresh[:cap]
@@ -289,7 +292,7 @@ def noise_input(store):
     return {"task": "noise", "items": items}, refs, allf
 
 
-def incident_input(now=None, seen=()):
+def incident_input(now: dt.datetime | None = None, seen: Container[str] = ()) -> tuple[dict[str, Any], set[str]]:
     """Az utolso INCIDENT_WINDOW_H ora AI-incidensei (a VictoriaLogs pipeline:ai esemenyeibol). -> (bemenet, {ref})
     A seen-ben levo (mar atnezett) incidensek kimaradnak: ugyanaz az incidens a 48 oras ablak miatt kulonben minden ciklusban ujra bekerulne."""
     n = max(1, min(20, core.CFG["SUPERVISOR_MAX_ITEMS"] // 4))
@@ -315,7 +318,7 @@ def incident_input(now=None, seen=()):
     return {"task": "incident_review", "notes": notes, "items": items}, {i["ref"] for i in items}
 
 
-GET_KNOWN = None                  # a service_loop allitja: hivhato, ami az aktualis Known-t adja (a zajlistat a lefedettsegi feladat is figyelembe veszi)
+GET_KNOWN: Callable[[], Any] | None = None                  # a service_loop allitja: hivhato, ami az aktualis Known-t adja (a zajlistat a lefedettsegi feladat is figyelembe veszi)
 COVERAGE_WINDOW_H = 24            # a magas sulyossagu sorok visszatekintese (ora)
 COVERAGE_ALERT_DAYS = 7           # ennyi napon belul tuzelt riasztas "lefedettnek" szamit
 COVERAGE_MAX_FIRINGS = 14         # a javasolt szuro visszatesztje (7 nap, 60 perces ablakok, 24 oras szunet): ennel tobbszor tuzelne -> tul zajos
@@ -326,7 +329,8 @@ _SAFE_VAL = re.compile(r"^[A-Za-z0-9_.:@-]{1,64}$")
 NOVELTY_FIELDS = {"syslog": ("host", "appname", "pipeline:syslog"), "journald": ("_HOSTNAME", "SYSLOG_IDENTIFIER", ""), "docker": ("host", "appname", "pipeline:docker")}
 
 
-def coverage_input(now=None, dets=None, store=None):
+def coverage_input(now: dt.datetime | None = None, dets: Iterable[dict[str, Any]] | None = None,
+                   store: Store | None = None) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Magas sulyossagu naplocsoportok az elmult COVERAGE_WINDOW_H orabol, amelyekre nem tuzelt riasztas. -> (bemenet, {ref: elem})
     dets: a meglevo detektorok (akar letiltottak): az a csoport, amelynek hosztjat ES azonositojat egy detektor szuroje megnevezi, mar dontes targya, nem jelolt.
     store: ha van, a hibaszintu nyitott novelty-leletek csoportjai is jeloltek (ritka, de sulyos uj minta / ugras)."""
@@ -380,13 +384,13 @@ def coverage_input(now=None, dets=None, store=None):
     return inp, {i["ref"]: i for i in items}
 
 
-def backtest_query(query, hours=168):
+def backtest_query(query: str, hours: int = 168) -> dict[str, Any]:
     """A javasolt szuro visszatesztje a VictoriaLogs-on: 60 perces ablak, 1 talalat, 24 oras szunet (egy tartosan fennallo hiba napi egyszer riaszt). -> {"hours", "firings", "total"}"""
     bt = logsql.backtest({"query": query, "mode": "count", "threshold": 1, "window_min": 60, "cooldown_min": 1440, "group_by": []}, hours)
     return {"hours": hours, "firings": bt["firings"], "total": bt["total"]}
 
 
-def check_coverage_shape(query, item):
+def check_coverage_shape(query: str, item: dict[str, Any]) -> str | None:
     """A modell javasolta szuro SZERKEZETE: a csoport ket kotelezo konjunktuma (host:=H ident:=I, az elem szurojenek eleje) egesz szokent szerepeljen,
     es a szuro csak SZUKITHET (idezett kifejezes): se OR / NOT / tagadas, se joker (*), se regex (~) idezojelen kivul. (A 7 napos, 24 oras szunetes
     visszateszt tuzelesszama a szelesseget nem meri: egy `... OR *` szuro is par tuzelest adna.) -> None vagy az elutasitas oka."""
@@ -399,7 +403,8 @@ def check_coverage_shape(query, item):
     return None
 
 
-def check_coverage_query(query, backtest=None):
+def check_coverage_query(query: str, backtest: Callable[[str], dict[str, Any]] | None = None
+                         ) -> tuple[str | None, dict[str, Any] | None]:
     """A modell javasolta szuro ellenorzese. -> (None, backtest-eredmeny) vagy (az elutasitas oka, None)."""
     err = logsql.check_query(query)
     if err:
@@ -415,12 +420,13 @@ def check_coverage_query(query, backtest=None):
     return None, bt
 
 
-def _camel(*parts):
+def _camel(*parts: object) -> str:
     """'homesrv', 'adguard-adguardhome-1' -> 'HomesrvAdguardAdguardhome1' (a szabaly-id csak betu es szam lehet)."""
     return "".join(w[:1].upper() + w[1:] for p in parts for w in re.split(r"[^A-Za-z0-9]+", str(p)) if w)
 
 
-def _draft_rule(prefix, host, ident, query, severity, note, existing_ids=()):
+def _draft_rule(prefix: str, host: str, ident: str, query: str, severity: str, note: str,
+                existing_ids: Container[object] = ()) -> dict[str, Any] | None:
     """Kikapcsolt 'count' szabaly-vazlat (60 perces ablak, 1 talalat, 5 perces kiertekeles: mint a regi gap-detektorok). Az id egyedi:
     utkozeskor a szuro rovid lenyomata kerul a vegere. -> szabaly vagy None (ha nem ervenyes)."""
     import rules
@@ -432,7 +438,8 @@ def _draft_rule(prefix, host, ident, query, severity, note, existing_ids=()):
     return r if not rules.validate({"rules": [r]}) else None
 
 
-def rule_draft(item, finding, query, existing_ids=()):
+def rule_draft(item: dict[str, Any], finding: dict[str, Any], query: str,
+               existing_ids: Container[object] = ()) -> dict[str, Any] | None:
     """Letiltott szabaly-vazlat a lefedettsegi reshez (NEM kerul alkalmazasra; javaslatkent adhato be, ember jovahagyasaval)."""
     return _draft_rule("Gap", item["host"], item["ident"], query, "medium", "supervisor draft (coverage_gap)", existing_ids)
 
@@ -440,7 +447,7 @@ def rule_draft(item, finding, query, existing_ids=()):
 _PLACEHOLDER_RX = re.compile(r"<[A-Z*]+>")
 
 
-def finding_rule_draft(f, existing=()):
+def finding_rule_draft(f: dict[str, Any], existing: Iterable[dict[str, Any]] = ()) -> tuple[dict[str, Any], str]:
     """Determinisztikus szabaly-vazlat egy novelty-leletbol (a '+ rule' gomb, modell nelkul): host + azonosito + a sablon leghosszabb allando
     szovegreszlete idezett kifejezeskent. A szuro csak szukit; a visszateszt es a plafon (check_coverage_query) a hivo dolga.
     existing: a meglevo szabalyok. -> (vazlat, lekerdezes); ValueError az okkal, ha nem keszitheto."""
@@ -482,7 +489,7 @@ _NESTED_ALT = re.compile(r"\([^()]*\|[^()]*\)\s*[+*{]")      # (a|aa)+ , (\w|\d)
 _NUM_RX = re.compile(r"(?<!\\)(?:\\d\+|\[0-9\]\+)")
 
 
-def normalize_noise_regex(rx):
+def normalize_noise_regex(rx: Any) -> Any:
     """A sablonokban a szamok <N> helyorzok, a nyers sorokban szamok: a zajlista ugyanazt a regexet mindkettore alkalmazza (a meglevo szabalyok is
     '(<N>|\\d+)'-t hasznalnak). A modell \\d+ / [0-9]+ reszeit ezert (?:<N>|\\d+)-ra irjuk at (csak ha a regex meg nem tartalmaz <N>-t)."""
     if not isinstance(rx, str) or "<N>" in rx:
@@ -490,13 +497,14 @@ def normalize_noise_regex(rx):
     return _NUM_RX.sub(lambda m: r"(?:<N>|\d+)", rx)
 
 
-def _tmatch(c, template):
+def _tmatch(c: re.Pattern[str], template: str) -> bool:
     """A regex illeszkedik a sablonra? A sablonban a szamok <N> helyorzok: a nyers sorokra irt regex (pl. \\d+) is illeszkedjen, ezert a helyorzot
     tobbjegyu szamra cserelve is probaljuk (mindket valtozat szamit, a vedelem igy a szigorubb)."""
     return bool(c.search(template) or c.search(template.replace("<N>", "123")))
 
 
-def check_noise_regex(rx, ref_templates, all_findings, must_keep=()):
+def check_noise_regex(rx: Any, ref_templates: Iterable[str], all_findings: Sequence[tuple[str, str]],
+                      must_keep: Iterable[str] = ()) -> str | None:
     """A javasolt zaj-regex ellenorzese. -> None (rendben) vagy az elutasitas oka. A must_keep a known-dokumentum cimkezett mintasorai
     (SOHA nem nyelheto el), a beepitett _CANARIES mellett.
     Nem takarhat el hibajellegu mintat, nem lehet tul szeles, illeszkednie kell a hivatkozott sablonok legalabb egyikere."""
@@ -527,6 +535,7 @@ def check_noise_regex(rx, ref_templates, all_findings, must_keep=()):
     for can in _CANARIES:
         if c.search(can):
             return "matches generic error text (too broad)"
+    hit: Any
     hit = knownrules.must_keep_conflict(rx, must_keep)
     if hit:
         return f"matches a must_keep line (critical events are never suppressed): {hit[:80]}"
@@ -549,7 +558,7 @@ NOISE_SCAN_LIMIT = 3000            # sablon / forras (a novelty-lekerdezes korla
 NOISE_SCAN_MAX_COLLATERAL = 10     # ennyi kulonbozo, NEM hivatkozott sablonra illeszkedhet ugyanabbol a forrasbol
 
 
-def _ref_idents(ref_texts):
+def _ref_idents(ref_texts: Iterable[object]) -> list[str]:
     """A hivatkozott sablonok forras-azonositoi ('host | ident | sablon'): csak biztonsagos ertekek (a naplobol jonnek)."""
     out = []
     for t in ref_texts:
@@ -559,7 +568,8 @@ def _ref_idents(ref_texts):
     return out[:3]
 
 
-def noise_scan(rx, ref_texts, hours=NOISE_SCAN_HOURS, now=None):
+def noise_scan(rx: str, ref_texts: Sequence[str], hours: int = NOISE_SCAN_HOURS,
+               now: dt.datetime | None = None) -> dict[str, Any] | None:
     """A javasolt zaj-regex hatasa az ELO naplon: a hivatkozott forras(ok) (azonosito) elmult `hours` oranyi sablonjaira lefuttatva, ugyanazzal a
     szoveggel es illesztessel, amit az elo zajlista hasznal. Megmutatja, mit nyel el meg a regex a hivatkozott leleteken tul.
     -> None (nincs vizsgalhato forras) vagy {"hours", "lines", "templates", "hosts", "refs", "refs_matched", "collateral": [{"text", "hits", "level"}], "collateral_templates",
@@ -586,7 +596,7 @@ def noise_scan(rx, ref_texts, hours=NOISE_SCAN_HOURS, now=None):
             "collateral_templates": len(coll), "collateral_lines": sum(r["hits"] for r in coll), "truncated": truncated}
 
 
-def noise_scan_verdict(sc):
+def noise_scan_verdict(sc: dict[str, Any] | None) -> str | None:
     """-> None (rendben / nincs adat) vagy az elutasitas oka: a regex az elo naplon is nyelne hibajellegu vagy tul sok mas sablont ugyanabbol a forrasbol."""
     if not sc:
         return None
@@ -598,7 +608,7 @@ def noise_scan_verdict(sc):
     return None
 
 
-def scan_text(sc):
+def scan_text(sc: dict[str, Any] | None) -> str:
     """A javaslat megjegyzesebe szant, rovid osszegzes."""
     if not sc:
         return "7-day scan: not available"
@@ -611,7 +621,7 @@ def scan_text(sc):
 
 # ---------------------------------------------------------------- modell-kimenet ellenorzese
 
-def _finding(f, task):
+def _finding(f: dict[str, Any], task: str) -> dict[str, Any]:
     sev = f.get("severity") if f.get("severity") in core.SEVERITIES else "info"
     refs = [str(r)[:80] for r in f.get("refs", []) if isinstance(r, (str, int))][:10] if isinstance(f.get("refs"), list) else []
     return {"task": task, "severity": sev, "title": str(f.get("title", ""))[:200], "detail": str(f.get("detail", ""))[:1000],
@@ -619,7 +629,7 @@ def _finding(f, task):
             "query": str(f.get("query", ""))[:300] if isinstance(f.get("query", ""), str) else ""}
 
 
-def parse_report(content, task="overview", ctx=None):
+def parse_report(content: Any, task: str = "overview", ctx: dict[str, Any] | None = None) -> dict[str, Any]:
     """A modell kimenetenek szerkezeti ellenorzese: csak a summary es a (korlatozott) findings marad; MINDEN mas kulcs eldobodik
     (egy bejovo szoveg altal 'kert' javaslat/muvelet nem juthat tovabb). A 'task' a FUTTATOTT feladat (nem a modell allitasa).
     ctx: noise -> {"refs": {ref: sablon}, "all": [(szint, sablon)]}; incident_review -> {"refs": {ref}}.
@@ -688,7 +698,7 @@ def parse_report(content, task="overview", ctx=None):
 
 # ---------------------------------------------------------------- mock modell (determinisztikus, a tesztekhez / bemutatohoz)
 
-def _mock_noise(inp):
+def _mock_noise(inp: dict[str, Any]) -> dict[str, Any]:
     out = []
     for it in inp.get("items", []):
         if str(it.get("level", "")).lower() not in ("info", "debug", "notice"):
@@ -703,7 +713,7 @@ def _mock_noise(inp):
     return {"summary": f"Reviewed {len(inp.get('items', []))} open findings; {len(out)} noise candidates.", "findings": out}
 
 
-def _mock_incidents(inp):
+def _mock_incidents(inp: dict[str, Any]) -> dict[str, Any]:
     out = []
     for it in inp.get("items", []):
         try:
@@ -716,7 +726,7 @@ def _mock_incidents(inp):
     return {"summary": f"Reviewed {len(inp.get('items', []))} incidents.", "findings": out[:MAX_FINDINGS]}
 
 
-def _mock_gaps(inp):
+def _mock_gaps(inp: dict[str, Any]) -> dict[str, Any]:
     out = []
     for it in inp.get("items", []):
         if not (_DANGER_RX.search(it.get("sample", "")) or it.get("ident") in ("smartd", "mdadm", "zed")):
@@ -729,7 +739,7 @@ def _mock_gaps(inp):
 class MockModel:
     name = "mock"
 
-    def complete(self, system, user):
+    def complete(self, system: str, user: str) -> tuple[str, int]:
         inp = json.loads(user)
         task = inp.get("task", "overview")
         rep = (_mock_noise(inp) if task == "noise" else _mock_incidents(inp) if task == "incident_review"
@@ -737,9 +747,12 @@ class MockModel:
         return json.dumps(rep), 0
 
 
+Model = OpenAIModel | OllamaModel | MockModel     # a modell-kliensek (complete(system, user) -> (szoveg, tokenek))
+
+
 # ---------------------------------------------------------------- futas
 
-def fit_input(obj, system):
+def fit_input(obj: Any, system: str) -> str:
     """A bemenet a kontextusba illesztese: a hosszu listak felezese, amig belefer. -> redaktalt JSON szoveg."""
     limit = max(1000, core.CFG["SUPERVISOR_NUM_CTX"] - 2500)
     obj = json.loads(json.dumps(obj))
@@ -766,18 +779,19 @@ MIN_PROPOSAL_LINES = 3            # detektor-javaslatot csak olyan szurore ad be
 _FP_RX = re.compile(r"\[sup:([0-9a-f]{10})\]")
 
 
-def _fingerprint(*parts):
+def _fingerprint(*parts: str) -> str:
     return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()[:10]
 
 
-def _parse_ts(s):
+def _parse_ts(s: object) -> dt.datetime | None:
     try:
         return aiops.dt.datetime.strptime(str(s), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=aiops.dt.timezone.utc)
     except ValueError:
         return None
 
 
-def make_proposals(store, findings, now=None):
+def make_proposals(store: Store, findings: Iterable[dict[str, Any]],
+                   now: dt.datetime | None = None) -> tuple[list[Any], list[Any]]:
     """Az ellenorzott talalatokbol javaslat (proposals): zaj-regex -> 'known', szabaly-vazlat -> 'rules' (kikapcsolva). Embernek kell jovahagynia;
     a supervisor semmit nem alkalmaz. Dedup (ujrabeadas nincs: fuggo / jovahagyott / 30 napon belul elutasitott ugyanaz), kvota (futas, nap, fuggo).
     -> (letrehozott [{id, key, title}], kihagyott [{title, reason}])"""
@@ -854,7 +868,7 @@ def make_proposals(store, findings, now=None):
     return created, skipped
 
 
-def _enabled_tasks():
+def _enabled_tasks() -> list[str]:
     t = core.CFG.get("SUPERVISOR_TASKS") or DEFAULT_TASKS
     return [x for x in TASKS if x in t]
 
@@ -862,7 +876,7 @@ def _enabled_tasks():
 SEEN_KEY, SEEN_MAX = "sup_inc_seen", 300
 
 
-def _load_seen(store):
+def _load_seen(store: Store) -> list[str]:
     try:
         v = json.loads(store.nov_meta(SEEN_KEY, "[]"))
         return [str(x) for x in v] if isinstance(v, list) else []
@@ -870,14 +884,16 @@ def _load_seen(store):
         return []
 
 
-def _save_seen(store, refs):
+def _save_seen(store: Store, refs: Iterable[str]) -> None:
     store.nov_set_meta(SEEN_KEY, json.dumps(list(dict.fromkeys(refs))[-SEEN_MAX:]))
 
 
-def _run_task(name, store, snap, model, now):
+def _run_task(name: str, store: Store, snap: dict[str, Any], model: Model,
+              now: dt.datetime) -> tuple[dict[str, Any], int, int]:
     """Egy feladat. -> (riport-resz, tokenek). ModelError-t dob, ha a modell hibas."""
     ctx: dict = {}
     inp: dict | None = None
+    refs: Any
     if name == "overview":
         inp = dict(snap, task="overview")
     elif name == "noise":
@@ -918,7 +934,7 @@ def _run_task(name, store, snap, model, now):
     return part, tokens, n_items
 
 
-def run_once(store, now=None, model=None):
+def run_once(store: Store, now: dt.datetime | None = None, model: Model | None = None) -> int | None:
     """Egy supervisor-futas (az engedelyezett feladatok sorban). -> a futas azonositoja, vagy None ('off' modban nincs futas, nincs modellhivas)."""
     if core.CFG["SUPERVISOR_MODE"] == "off":
         return None
@@ -935,15 +951,16 @@ def run_once(store, now=None, model=None):
         findings: list = []
         rejected: list = []
         tasks: dict[str, dict[str, Any]] = {}
-        m, merr = model, None
+        m: Model | None = model
+        merr: str | None = None
         if m is None:
             try:
                 m = make_model()
             except ModelError as e:
-                merr = str(e)
+                merr = str(e) or "the model could not be created (ModelError)"   # ures uzenet se engedje tovabb m=None-nal
         for name in _enabled_tasks():
-            if merr:
-                tasks[name] = {"status": "error", "error": merr}
+            if merr is not None or m is None:
+                tasks[name] = {"status": "error", "error": merr or "no model"}
                 continue
             if budget_left(store, now) <= 0:
                 if name == "overview":    # a szabaly-alapu attekintes modell nelkul is ad hasznos jelentest
@@ -991,7 +1008,7 @@ def run_once(store, now=None, model=None):
         STATE["running"] = False
         RUN_LOCK.release()
 
-def _due(store, now=None):
+def _due(store: Store, now: dt.datetime | None = None) -> bool:
     last = store.nov_meta("sup_last", "")
     if not last:
         return True
@@ -1002,7 +1019,7 @@ def _due(store, now=None):
     return ((now or core.utcnow()) - t).total_seconds() >= core.CFG["SUPERVISOR_INTERVAL_MIN"] * 60
 
 
-def request_run():
+def request_run() -> bool:
     """A konzol 'Run now' parancsa. -> False, ha a supervisor ki van kapcsolva."""
     if core.CFG["SUPERVISOR_MODE"] == "off":
         return False
@@ -1010,7 +1027,7 @@ def request_run():
     return True
 
 
-def run_loop(store):
+def run_loop(store: Store) -> None:
     """A sajat szal ciklusa (a service_loop inditja). 'off' modban csak vár, modellt nem hiv. Leall: lifecycle.stop_all()."""
     while not lifecycle.stopping():
         try:
@@ -1024,7 +1041,7 @@ def run_loop(store):
         RUN_NOW.wait(30)
 
 
-def status(store, now=None):
+def status(store: Store, now: dt.datetime | None = None) -> dict[str, Any]:
     """A konzol allapotlapja: beallitasok (kulcs nelkul), futasi allapot, koltsegkeret."""
     now = now or core.utcnow()
     c = core.CFG

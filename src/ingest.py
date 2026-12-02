@@ -36,11 +36,11 @@ DEFAULT_SOURCES = {
 }
 
 
-def _key(v):
+def _key(v: Any) -> str:
     return str(v).strip().lower()
 
 
-def validate(doc):
+def validate(doc: Any) -> list[str]:
     """-> hibák listája (üres = rendben). A '_' kezdetű kulcsok megjegyzések."""
     if not isinstance(doc, dict):
         return ["the document must be a JSON object"]
@@ -86,7 +86,7 @@ def validate(doc):
 class Config:
     """Az érvényes konfig + a beépített alapok összefésülve (a konfig felülír). Üres / None dokumentum = csak az alapok."""
 
-    def __init__(self, doc=None):
+    def __init__(self, doc: dict[str, Any] | None = None) -> None:
         self.sources: dict[str, dict[str, Any]] = {}
         for name, s in DEFAULT_SOURCES.items():
             self.sources[name] = {"severity": {_key(k): v for k, v in s["severity"].items()}, "default": s.get("default", FALLBACK_LEVEL), "fields": {}}
@@ -97,7 +97,7 @@ class Config:
                 cur["default"] = s["default"]
             cur["fields"].update(s.get("fields") or {})
 
-    def level(self, source, raw):
+    def level(self, source: Any, raw: Any) -> tuple[str, bool]:
         """-> (szint, leképezett-e). Üres / hiányzó nyers érték: nincs adat, ezért a forrás alapértelmezése ('mapped' = False)."""
         s = self.sources.get(_key(source or ""), None)
         k = _key(raw) if raw is not None else ""
@@ -108,7 +108,7 @@ class Config:
         return (s["default"] if s else FALLBACK_LEVEL), False
 
 
-def effective(doc=None):
+def effective(doc: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     """A hatályos leképezés (beépített alap + konfig) a kezelőfelületnek: {forrás: {severity, default, fields, builtin}}."""
     return {n: {"severity": dict(s["severity"]), "default": s["default"], "fields": dict(s["fields"]), "builtin": n in DEFAULT_SOURCES}
             for n, s in sorted(Config(doc).sources.items())}
@@ -117,17 +117,17 @@ def effective(doc=None):
 ACTIVE = Config()   # a konzol runtime-ja cseréli a konfig változásakor (mint az core.TOPOLOGY)
 
 
-def set_active(doc):
+def set_active(doc: dict[str, Any] | None) -> None:
     global ACTIVE
     ACTIVE = Config(doc)
 
 
-def level_of(source, raw):
+def level_of(source: Any, raw: Any) -> str:
     """A normalizált szint az aktív konfiggal (a súlyosság-ellenőrzések ezt használják, nem a nyers szöveget)."""
     return ACTIVE.level(source, raw)[0]
 
 
-def _path(rec, path):
+def _path(rec: Any, path: str) -> Any:
     cur = rec
     for part in path.split("."):
         if isinstance(cur, dict) and part in cur:
@@ -139,7 +139,7 @@ def _path(rec, path):
     return cur
 
 
-def parse_ts(v):
+def parse_ts(v: Any) -> float:
     """Epoch (mp / ms / µs) vagy ISO-8601 -> unix idő (float); ValueError, ha nem értelmezhető. A zóna nélküli idő UTC."""
     if isinstance(v, bool) or v is None:
         raise ValueError("no timestamp")
@@ -150,7 +150,7 @@ def parse_ts(v):
     return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).timestamp()
 
 
-def to_event(rec, source, cfg=None):
+def to_event(rec: Any, source: Any, cfg: Config | None = None) -> tuple[dict[str, Any], str | None]:
     """Egy eszköz-rekord (dict) -> (esemény a közös sémában, nem leképezett nyers súlyosság vagy None). ValueError, ha a rekord nem alakítható át
     (nincs host / üzenet / időpont). A host és az üzenet szóközei levágva; a hossz korlátozott (a naplók adatok, nem utasítások)."""
     cfg = cfg or ACTIVE

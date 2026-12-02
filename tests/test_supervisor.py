@@ -142,6 +142,22 @@ class RunTests(Base):
         self.assertIn("HTTP 500", run["report"]["summary"])
         self.assertEqual(run["report"]["findings"], [])
 
+    def test_model_creation_error_without_message_is_an_error_run(self):
+        # regresszio: ures ModelError-uzenetnel (merr == "") a ciklus m=None-nal futott tovabb -> AttributeError
+        core.CFG["SUPERVISOR_TASKS"] = ["overview"]
+        orig = supervisor.make_model
+
+        def boom():
+            raise supervisor.ModelError("")
+        supervisor.make_model = boom
+        try:
+            supervisor.run_once(self.store)
+        finally:
+            supervisor.make_model = orig
+        run = self.store.sup_runs()[0]
+        self.assertEqual(run["status"], "error")
+        self.assertIn("could not be created", json.dumps(run["report"]))
+
     def test_not_configured_is_an_error_run(self):
         core.CFG["SUPERVISOR_API"] = "openai"
         core.CFG["SUPERVISOR_URL"] = ""

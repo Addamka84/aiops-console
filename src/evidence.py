@@ -6,6 +6,8 @@
   szovegeben vagy a lefedett sorokban. Ez NEM dont: csak azt jelzi, hogy a javaslatot emberi szemmel erdemes atnezni.
 A modell (Supervisor) szoveges indoklasa nem szerepel benne: az a biztonsagi tartalmat tevesen "rutinnak" nevezheti."""
 import re
+from collections.abc import Callable, Iterable
+from typing import Any
 
 ATTENTION_RX = [re.compile(x, re.I) for x in (
     r"preauth", r"authenticat\w*", r"auth(?:entication)? fail\w*", r"denied", r"refused", r"failed password", r"invalid user",
@@ -17,9 +19,9 @@ MAX_EXAMPLES = 5
 IMPORTANT = {"emerg", "alert", "crit", "critical", "err", "error"}
 
 
-def attention(texts, limit=6):
+def attention(texts: Iterable[Any], limit: int = 6) -> list[str]:
     """-> a talalt kulcsszavak (egyedi, sorrendben). texts: a szabaly regexe(i) es/vagy lefedett sorok."""
-    out = []
+    out: list[str] = []
     for t in texts:
         for rx in ATTENTION_RX:
             m = rx.search(str(t))
@@ -32,11 +34,12 @@ def attention(texts, limit=6):
     return out
 
 
-def _text(r):
+def _text(r: dict[str, Any]) -> str:
     return f"{r['host']} | {r['ident']} | {r['tmpl']}"
 
 
-def noise_evidence(new_rules, patterns, findings, existing_rules=(), redact=lambda s: s):
+def noise_evidence(new_rules: Iterable[str], patterns: list[dict[str, Any]], findings: list[dict[str, Any]],
+                   existing_rules: Iterable[str] = (), redact: Callable[[str], str] = lambda s: s) -> list[dict[str, Any]]:
     """new_rules: az uj zaj-regexek; patterns: a minta-alapvonal sorai; findings: nyitott leletek (id, host, ident, level, tmpl);
     existing_rules: a meglevo zaj-regexek. -> [szabalyonkent egy dict]"""
     existing = []
@@ -45,7 +48,7 @@ def noise_evidence(new_rules, patterns, findings, existing_rules=(), redact=lamb
             existing.append((x, re.compile(x)))
         except re.error:
             continue
-    out = []
+    out: list[dict[str, Any]] = []
     for rule in new_rules:
         try:
             rx = re.compile(rule)

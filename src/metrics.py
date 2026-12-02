@@ -13,22 +13,27 @@ meglevo STATUS/STATE dictekbol.
 import math
 import threading
 import time
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, Literal
 
 _lock = threading.Lock()
 _REGISTRY: list = []
 OTHER = "other"
 MAX_LABEL_LEN = 64
 
+Samples = Sequence[tuple[tuple[tuple[str, Any], ...], Any]]    # [(((cimke, ertek), ...), szam), ...]
+Family = tuple[str, str, str, Samples]
 
-def _esc_label(v):
+
+def _esc_label(v: str) -> str:
     return v.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
-def _esc_help(v):
+def _esc_help(v: str) -> str:
     return v.replace("\\", "\\\\").replace("\n", "\\n")
 
 
-def _num(v):
+def _num(v: Any) -> str:
     if v == math.inf:
         return "+Inf"
     if v == -math.inf:
@@ -40,7 +45,7 @@ def _num(v):
     return repr(v) if isinstance(v, float) else str(v)
 
 
-def _labels(names, values, extra=None):
+def _labels(names: Iterable[str], values: Iterable[Any], extra: Iterable[tuple[str, Any]] | None = None) -> str:
     pairs = list(zip(names, values)) + (list(extra) if extra else [])
     if not pairs:
         return ""
@@ -50,16 +55,17 @@ def _labels(names, values, extra=None):
 class _Metric:
     kind = ""
 
-    def __init__(self, name, help_, labels=(), allowed=None, max_series=50, register=True):
+    def __init__(self, name: str, help_: str, labels: Iterable[str] = (), allowed: Mapping[str, Iterable[str]] | None = None,
+                 max_series: int = 50, register: bool = True) -> None:
         self.name, self.help, self.labelnames = name, help_, tuple(labels)
         self.allowed = {k: frozenset(v) for k, v in (allowed or {}).items()}
         self.max_series = max_series
-        self._series = {}
+        self._series: dict[tuple[str, ...], Any] = {}
         if register:            # register=False: csak tesztben (a /metrics kimenetbe nem kerul)
             with _lock:
                 _REGISTRY.append(self)
 
-    def _key(self, kw):
+    def _key(self, kw: Mapping[str, Any]) -> tuple[str, ...]:
         if set(kw) != set(self.labelnames):
             raise ValueError(f"{self.name}: labels {sorted(kw)} != {sorted(self.labelnames)}")
         vals = []
@@ -74,7 +80,7 @@ class _Metric:
             key = tuple(OTHER for _ in self.labelnames)
         return key
 
-    def reset(self):
+    def reset(self) -> None:
         with _lock:
             self._series.clear()
 
@@ -82,33 +88,33 @@ class _Metric:
 class Counter(_Metric):
     kind = "counter"
 
-    def inc(self, amount=1, **labels):
+    def inc(self, amount: float = 1, **labels: Any) -> None:
         if amount < 0:
             raise ValueError("a counter only goes up")
         with _lock:
             k = self._key(labels)
             self._series[k] = self._series.get(k, 0) + amount
 
-    def value(self, **labels):
+    def value(self, **labels: Any) -> float:
         with _lock:
             return self._series.get(self._key(labels), 0)
 
-    def _lines(self):
+    def _lines(self) -> list[str]:
         return [f"{self.name}{_labels(self.labelnames, k)} {_num(v)}" for k, v in sorted(self._series.items())]
 
 
 class Gauge(_Metric):
     kind = "gauge"
 
-    def set(self, value, **labels):
+    def set(self, value: float, **labels: Any) -> None:
         with _lock:
             self._series[self._key(labels)] = value
 
-    def value(self, **labels):
+    def value(self, **labels: Any) -> float:
         with _lock:
             return self._series.get(self._key(labels), 0)
 
-    def _lines(self):
+    def _lines(self) -> list[str]:
         return [f"{self.name}{_labels(self.labelnames, k)} {_num(v)}" for k, v in sorted(self._series.items())]
 
 
@@ -119,11 +125,12 @@ DEFAULT_BUCKETS = (0.005, 0.025, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600)
 class Histogram(_Metric):
     kind = "histogram"
 
-    def __init__(self, name, help_, labels=(), allowed=None, max_series=50, buckets=DEFAULT_BUCKETS, register=True):
+    def __init__(self, name: str, help_: str, labels: Iterable[str] = (), allowed: Mapping[str, Iterable[str]] | None = None,
+                 max_series: int = 50, buckets: Iterable[float] = DEFAULT_BUCKETS, register: bool = True) -> None:
         super().__init__(name, help_, labels, allowed, max_series, register)
         self.buckets = tuple(sorted(buckets))
 
-    def observe(self, value, **labels):
+    def observe(self, value: float, **labels: Any) -> None:
         with _lock:
             k = self._key(labels)
             s = self._series.get(k)
@@ -135,15 +142,15 @@ class Histogram(_Metric):
             s["sum"] += value
             s["count"] += 1
 
-    def count(self, **labels):
+    def count(self, **labels: Any) -> int:
         with _lock:
             s = self._series.get(self._key(labels))
             return s["count"] if s else 0
 
-    def time(self, **labels):
+    def time(self, **labels: Any) -> "_Timer":
         return _Timer(self, labels)
 
-    def _lines(self):
+    def _lines(self) -> list[str]:
         out = []
         for k, s in sorted(self._series.items()):
             for ub, n in zip(self.buckets, s["b"]):
@@ -155,25 +162,25 @@ class Histogram(_Metric):
 
 
 class _Timer:
-    def __init__(self, h, labels):
+    def __init__(self, h: Histogram, labels: dict[str, Any]) -> None:
         self.h, self.labels = h, labels
 
-    def __enter__(self):
+    def __enter__(self) -> "_Timer":
         self.t0 = time.monotonic()
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> Literal[False]:
         self.h.observe(time.monotonic() - self.t0, **self.labels)
         return False
 
 
-def _family(name, kind, help_, lines):
+def _family(name: str, kind: str, help_: str, lines: list[str]) -> list[str]:
     return [f"# HELP {name} {_esc_help(help_)}", f"# TYPE {name} {kind}"] + lines
 
 
-def render():
+def render() -> str:
     """A teljes kimenet (text/plain; version=0.0.4)."""
-    out = []
+    out: list[str] = []
     with _lock:
         for m in _REGISTRY:
             out += _family(m.name, m.kind, m.help, m._lines())
@@ -182,7 +189,7 @@ def render():
     return "\n".join(out) + "\n"
 
 
-def reset_all():
+def reset_all() -> None:
     """Teszthez: minden ertek torlese (a definiciok maradnak)."""
     with _lock:
         for m in _REGISTRY:
@@ -192,7 +199,7 @@ def reset_all():
 SCHEMA = {"version": 0}     # a konzol (console.create_app) allitja be a tar semaverziojara
 
 
-def _ts(iso_s):
+def _ts(iso_s: Any) -> float | None:
     import datetime as dt
     try:
         return dt.datetime.strptime(iso_s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
@@ -200,14 +207,14 @@ def _ts(iso_s):
         return None
 
 
-def collect_runtime():
+def collect_runtime() -> list[Family]:
     """A lekerdezeskor kiolvasott allapot: [(nev, tipus, help, [(((cimke, ertek), ...), szam), ...]), ...].
     Egy modul hibaja csak a sajat sorait hagyja ki (a /metrics ne alljon le miatta)."""
     import aiops
     import lifecycle
-    fams = []
+    fams: list[Family] = []
 
-    def add(name, kind, help_, samples):
+    def add(name: str, kind: str, help_: str, samples: Samples) -> None:
         fams.append((name, kind, help_, samples))
 
     add("aiops_build_info", "gauge", "Version of the running console (always 1).", [((("version", aiops.__version__),), 1)])

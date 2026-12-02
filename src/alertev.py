@@ -3,7 +3,9 @@ naplosorok (alert_evidence / item_evidence: JournaldCritical, szabaly, regi dete
 es az atnezett-forgalom statisztikaja (review_stats). A tesztek itt cserelik: alertev.item_evidence, alertev.review_stats."""
 import json
 import re
+import datetime as dt
 import time
+from typing import TYPE_CHECKING, Any
 
 import core
 import ingest
@@ -11,11 +13,14 @@ import vlogs
 from core import CFG, iso, log
 from prefilter import analyze_known, cut
 
+if TYPE_CHECKING:
+    from knownrules import Known
 
-def review_stats(known, raw, t_from, t_to):
+
+def review_stats(known: "Known", raw: Any, t_from: dt.datetime, t_to: dt.datetime) -> dict[str, Any]:
     """Mit nezett at ez a futas: naplosorok az ablakban (forrasonkent), a jelolt (hibajellegu) sorok, mennyit vitt el a zaj / snooze / ismert
     ugy, mennyi jutott a modellhez. Sosem dob kivetelt (a statisztika hianya nem rontja el a munkat)."""
-    stats = {"hours": round((t_to - t_from).total_seconds() / 3600, 1)}
+    stats: dict[str, Any] = {"hours": round((t_to - t_from).total_seconds() / 3600, 1)}
     try:
         a = analyze_known(known, raw)
         stats.update({
@@ -37,7 +42,7 @@ def review_stats(known, raw, t_from, t_to):
 SAFE_LABEL = re.compile(r"^[A-Za-z0-9_.:@-]{1,80}$")
 
 
-def alert_labels(alerts_json, alertname="", limit=4):
+def alert_labels(alerts_json: str | bytes | None, alertname: str = "", limit: int = 4) -> list[dict[str, str]]:
     """Az Alertmanager-webhook 'alerts' mezojebol a riasztasonkenti cimkek (legfeljebb `limit`; csak a host / azonosito jellegu mezok)."""
     try:
         arr = json.loads(alerts_json) if alerts_json else []
@@ -55,7 +60,7 @@ def alert_labels(alerts_json, alertname="", limit=4):
     return out
 
 
-def alerts_log_only(alerts_json):
+def alerts_log_only(alerts_json: str | bytes | None) -> bool:
     """True, ha az Alertmanager-csoport MINDEN riasztasa 'notify: none' cimkes (vmalert-szabaly): csak naplo, nincs incidens-triazs.
     Ures / ervenytelen / cimke nelkuli csoport: False (a biztonsagos oldal: a riasztas feldolgozodik)."""
     try:
@@ -66,7 +71,7 @@ def alerts_log_only(alerts_json):
     return bool(labs) and len(labs) == len(arr) and all(str(lab.get("notify", "")).strip().lower() == "none" for lab in labs)
 
 
-def note_firing(state, key):
+def note_firing(state: dict[str, Any], key: str) -> int:
     """Egy riasztas tuzelesenek rogzitese (FLAP_WINDOW_H oraig orizve). -> a tuzelesek szama az ablakban (ezzel egyutt)."""
     hist = state.setdefault("alert_history", {})
     horizon = time.time() - max(1, CFG["FLAP_WINDOW_H"]) * 3600
@@ -78,7 +83,7 @@ def note_firing(state, key):
     return len(hist[key])
 
 
-def flap_decision(firings, labels, since_last_incident_s):
+def flap_decision(firings: int, labels: list[dict[str, Any]], since_last_incident_s: float) -> tuple[bool, str]:
     """Flapping-e a riasztas (FLAP_COUNT tuzeles FLAP_WINDOW_H oran belul)? -> (kihagyjuk-e, megjegyzes az incidens szovegehez).
     Kihagyas csak akkor, ha az utolso incidens ota nem telt el FLAP_COOLDOWN_MIN; a kritikus riasztast SOHA nem hagyjuk ki."""
     if not CFG["FLAP_COUNT"] or firings < CFG["FLAP_COUNT"]:
@@ -90,7 +95,7 @@ def flap_decision(firings, labels, since_last_incident_s):
     return False, note
 
 
-def alert_evidence(job, known, t_from, t_to):
+def alert_evidence(job: dict[str, Any], known: "Known", t_from: dt.datetime, t_to: dt.datetime) -> dict[str, Any] | None:
     """Egy incidens-munka bizonyitéka: a csomag MINDEN elemenek bizonyitekabol egyben. Az incidens csak akkor marad ki, ha MINDEN elemnek
     van bizonyitéka es mind zaj / snooze / ismert ugy; egyebkent a megtartott sorok (elemenkent) kerulnek a bemenetbe.
     -> {"kept", "suppressed", "total"} vagy None."""
@@ -114,13 +119,13 @@ def alert_evidence(job, known, t_from, t_to):
 EVIDENCE_ROWS = 8      # a bizonyitek-lekerdezes sorkorlatja; ha eleri, a lista csonka lehet (a valodi sort zaj kiszorithatta)
 
 
-def rule_of(lab):
+def rule_of(lab: dict[str, Any] | None) -> dict[str, Any] | None:
     """A riasztas (cimkek) szabalya a 'rules' konfigbol, ha van es engedelyezett. -> szabaly vagy None."""
     r = core.RULES.get(str((lab or {}).get("alertname", "")))
     return r if r and r.get("enabled", True) else None
 
 
-def rule_evidence_query(rule, lab):
+def rule_evidence_query(rule: dict[str, Any], lab: dict[str, Any]) -> tuple[str | None, dict[str, str] | None]:
     """A szabaly bizonyitek-szuroje es csoportja egy riasztasra: count -> a szabaly szuroje a group_by cimkekre szukitve; raw -> az 'evidence'
     mezo (ha van). silence / absent: nincs (az elhallgatasnak nincs sora). -> (szuro, {mezo: ertek}) vagy (None, None)"""
     if rule["kind"] == "count" and rule.get("query"):
@@ -131,7 +136,7 @@ def rule_evidence_query(rule, lab):
     return None, None
 
 
-def item_evidence(job, known, t_from, t_to):
+def item_evidence(job: dict[str, Any], known: "Known", t_from: dt.datetime, t_to: dt.datetime) -> dict[str, Any] | None:
     """Egy riasztas-elem mogotti tenyleges naplosorok (JournaldCritical -> a host/azonosito >=err sorai; detektor -> a szuro sorai). A zajszabaly / snooze /
     ismert ugy ezekre is hat. -> {"kept": [sorok], "suppressed": N, "total": N} vagy None (nem tamogatott riasztas, vagy a lekerdezes
     nem sikerult: ilyenkor a regi viselkedes marad, az incidens nem akad el)."""
@@ -189,7 +194,7 @@ def item_evidence(job, known, t_from, t_to):
     return {"kept": kept, "suppressed": suppressed, "total": total, "prio": prio, "incomplete": incomplete}
 
 
-def rule_item_evidence(job, known, t_from, t_to):
+def rule_item_evidence(job: dict[str, Any], known: "Known", t_from: dt.datetime, t_to: dt.datetime) -> dict[str, Any] | None:
     """Egy szabaly-riasztas mogotti sorok a 'rules' konfigbol (rule_evidence_query): a count szabaly szuroje / a raw szabaly evidence mezoje.
     -> mint az item_evidence, vagy None (nincs ilyen szabaly / bizonyitek-szuro, vagy a lekerdezes nem sikerult)."""
     import logsql

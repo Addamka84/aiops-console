@@ -4,6 +4,15 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.52] - 2026-12-02
+
+### Changed
+- Strict type checking for the whole code base: every function in `src` has full type annotations (mypy `disallow_untyped_defs` globally). The one exception is the return type of the FastAPI route handlers in `console.py`, because FastAPI would turn a return annotation into a response model and change the API schema. No behaviour change; the OpenAPI schema is byte-identical.
+
+### Fixed
+- A malformed model endpoint URL (no host, e.g. `OLLAMA_URLS=ollama-host` without `http://`, or a non-numeric port) now marks the endpoint down ("nem elerheto") instead of raising an unhandled exception in every main-loop cycle.
+- Supervisor: a model-creation error with an empty message no longer crashes the run; it is recorded as an error run.
+
 ## [2.0.0-alpha.51] - 2026-12-02
 
 ### Added

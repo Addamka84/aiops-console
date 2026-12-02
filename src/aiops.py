@@ -29,6 +29,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import core
@@ -45,7 +46,7 @@ from notify import notify_test
 from redact import redact
 
 
-__version__ = "2.0.0-alpha.51"
+__version__ = "2.0.0-alpha.52"
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS: queue.Queue = queue.Queue()
@@ -68,7 +69,10 @@ STATUS = core.STATUS
 STATUS.update(version=__version__, started=iso(utcnow()))
 
 
-def load_state():
+State = dict[str, Any]     # a hatterszal allapota (STATE_FILE): pending, alert_items, recent_alert_keys, ...
+
+
+def load_state() -> State:
     try:
         with open(CFG["STATE_FILE"], encoding="utf-8") as f:
             s = json.load(f)
@@ -85,7 +89,7 @@ def load_state():
     return s
 
 
-def save_state(s):
+def save_state(s: State) -> None:
     try:
         tmp = CFG["STATE_FILE"] + ".tmp"
         os.makedirs(os.path.dirname(CFG["STATE_FILE"]) or ".", exist_ok=True)
@@ -96,7 +100,7 @@ def save_state(s):
         log(f"saving the state failed: {e}", key="state_save", event="state.save.failed", level="error", error=type(e).__name__)
 
 
-def schedule_digest(state, now):
+def schedule_digest(state: State, now: dt.datetime) -> None:
     hh, mm = (int(x) for x in CFG["DIGEST_UTC"].split(":"))
     today = now.strftime("%Y-%m-%d")
     due = now >= now.replace(hour=hh, minute=mm, second=0, microsecond=0)
@@ -109,7 +113,7 @@ def schedule_digest(state, now):
         log(f"daily digest scheduled ({today})", event="digest.scheduled", day=str(today))
 
 
-def parse_vl_time(s):
+def parse_vl_time(s: Any) -> dt.datetime:
     """VictoriaLogs _time (RFC3339, nanoszekundumos tort is lehet) -> datetime (UTC), mikroszekundum pontossaggal."""
     m = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z?$", str(s))
     if not m:
@@ -118,11 +122,11 @@ def parse_vl_time(s):
     return base.replace(microsecond=int((m.group(2) or "")[:6].ljust(6, "0")))
 
 
-def iso_us(t):
+def iso_us(t: dt.datetime) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def poll_incidents(state, now, known=None):
+def poll_incidents(state: State, now: dt.datetime, known: Any = None) -> None:
     """Uj 'firing' riasztasok keresese a tarban; incidens-munkak letrehozasa (korlatozva, deduplikalva).
 
     FONTOS (hiba volt): a '_time:>T' szuro T-nel nagyobb esemenyt ad vissza; ha T masodperc-pontossagu, az azonos masodpercbeli
@@ -197,7 +201,7 @@ def poll_incidents(state, now, known=None):
         log(f"alert queued: {key}", event="alert.queued", alert_key=key)
 
 
-def queue_alert(state, now, key, text, labels):
+def queue_alert(state: State, now: dt.datetime, key: str, text: str, labels: list[dict[str, Any]]) -> None:
     """Egy tuzelo riasztas: korrelacio mellett elemkent var a leulepedesi ablakra, egyebkent azonnal incidens-munka."""
     import correlation
     cis: list = []
@@ -211,7 +215,7 @@ def queue_alert(state, now, key, text, labels):
     state.setdefault("alert_items", []).append(item)
 
 
-def _make_incident_job(state, now, items):
+def _make_incident_job(state: State, now: dt.datetime, items: list[dict[str, Any]]) -> None:
     """Egy (vagy tobb, korrelalt) riasztas -> EGY incidens-munka. A bizonyitek elemenkent kerul be (alert_evidence)."""
     import correlation
     first = items[0]
@@ -233,7 +237,7 @@ def _make_incident_job(state, now, items):
     log(f"incident scheduled: {first['key']} ({len(items)} alert(s))", event="incident.scheduled", alert_key=first["key"], alerts=len(items))
 
 
-def flush_alerts(state, now):
+def flush_alerts(state: State, now: dt.datetime) -> None:
     """A leulepedesi ablakot kivaro riasztas-elemek csomagolasa incidensekke (a topologian at rokon elemek egyutt)."""
     items = state.get("alert_items") or []
     if not items:
@@ -253,7 +257,7 @@ def flush_alerts(state, now):
         state["alert_items"] = [it for i, it in enumerate(items) if i not in done]
 
 
-def in_maintenance(text, labels):
+def in_maintenance(text: str, labels: list[dict[str, Any]] | None) -> Any:
     """Aktiv karbantartasi ablakba esik-e (a topologian at, kereskor a fuggokkel)? -> az ablak vagy None. Hiba eseten None (feldolgozodik)."""
     try:
         import maintenance
@@ -264,7 +268,7 @@ def in_maintenance(text, labels):
         return None
 
 
-def expire_jobs(state):
+def expire_jobs(state: State) -> None:
     keep = []
     for j in state["pending"]:
         ttl = CFG["DIGEST_JOB_TTL_S"] if j["kind"] == "digest" else CFG["INCIDENT_JOB_TTL_S"]
@@ -282,7 +286,7 @@ POOL = None   # a service_loop aktualis EndpointPool-ja; az ellenorzo szal ezt v
 _CHECK: dict[str, Any] = {"pool": None, "last": 0.0}
 
 
-def endpoint_check_tick():
+def endpoint_check_tick() -> None:
     """Egy lepes: ha a pool uj (vegpontlista / modell valtozas) vagy letelt az ENDPOINT_CHECK_S (15-600 mp), minden vegpont ellenorzese."""
     pool = POOL
     due = time.monotonic() - _CHECK["last"] >= max(15, min(600, CFG["ENDPOINT_CHECK_S"]))
@@ -292,7 +296,7 @@ def endpoint_check_tick():
         _CHECK["pool"], _CHECK["last"] = pool, time.monotonic()
 
 
-def endpoint_check_loop():
+def endpoint_check_loop() -> None:
     """Sajat szal: minden LLM-vegpont elerhetosegi proba az ENDPOINT_CHECK_S szerint, modellhivas nelkul (az idokoz valtozasat <= 5 mp keses mellett veszi fel). Leall: lifecycle.stop_all()."""
     while not lifecycle.stopping():
         try:
@@ -311,7 +315,7 @@ AUDIT_ANCHOR_S = 3600
 _AUDIT_ANCHOR: dict[str, Any] = {"last": None, "hash": ""}   # last: monoton ido; None = meg nem volt (a monoton ora a gep indulasatol szamol, nem 0-hoz hasonlitjuk)
 
 
-def queue_audit(ev):
+def queue_audit(ev: dict[str, Any]) -> None:
     """A tar (store.on_audit) hivja minden audit-bejegyzesnel: csak sorba allit, nem kuld (a tar zarja alatt fut)."""
     with AUDIT_LOCK:
         AUDIT_OUT.append(ev)
@@ -321,7 +325,7 @@ def queue_audit(ev):
             metrics.AUDIT_SHIPPED.inc(n, outcome="dropped")
 
 
-def flush_audit(store):
+def flush_audit(store: Any) -> None:
     """Az audit-esemenyek (pipeline:ai kind:audit) es orankent a lanc vegenek horgonya (kind:audit_anchor) a VictoriaLogsba.
     Hibanal a sor megmarad, a kovetkezo korben ujra. SOHA nem dob kivetelt."""
     with AUDIT_LOCK:
@@ -353,7 +357,7 @@ def flush_audit(store):
         log(f"writing the audit anchor failed: {type(e).__name__}: {e}", key="audit_anchor", event="audit.anchor.failed", level="warning", error=type(e).__name__)
 
 
-def send_heartbeat(pool, state):
+def send_heartbeat(pool: Any, state: State) -> None:
     """Eletjel a tarba: a vmalert 'AIOpsDown' / 'AIOpsLLMUnavailable' szabalya ezt figyeli. SOHA nem dob kivetelt.
 
     Az 'llm_up' a vegpont aktualis (visszalepest tiszteletben tarto) probajabol jon, igy az ures sor mellett is friss."""
@@ -368,7 +372,7 @@ def send_heartbeat(pool, state):
         log(f"writing the heartbeat failed: {type(e).__name__}: {e}", key="heartbeat", event="heartbeat.failed", level="error", error=type(e).__name__)
 
 
-def handle_commands(state):
+def handle_commands(state: State) -> None:
     """A konzolbol erkezo parancsok feldolgozasa (a hatterszal sajat allapotat csak o modositja)."""
     while True:
         try:
@@ -386,7 +390,7 @@ def handle_commands(state):
             STATUS["last_command"] = {"cmd": "notify-test", "ok": ok, "at": iso(now)}
 
 
-def service_loop(get_known, store=None):
+def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
     """get_known: hivhato, ami az aktualis Known-t adja (a konfig valtozasat a konzol utan azonnal felveszi).
     store: a konfig-tar; ha van, az ujdonsag-eszlelo (novelty.py) is fut, es a napi osszefoglalo bemenete kap egy szakaszt.
     Leall (a mellekszalakkal egyutt): lifecycle.stop_all()."""
@@ -427,6 +431,7 @@ def service_loop(get_known, store=None):
             flush_audit(store)
             if state["pending"]:
                 job = state["pending"][0]
+                assert pool is not None     # a fenti 'key != pool_key' ag az elso korben mindig beallitja
                 res = jobs.run_job(job, known, pool)
                 if res == "done":
                     state["pending"].pop(0)
@@ -448,7 +453,7 @@ def service_loop(get_known, store=None):
     log("aiops stopping", event="service.stop")
 
 
-def run_once(what, known, hours=24, dry_run=False):
+def run_once(what: str, known: Any, hours: float = 24, dry_run: bool = False) -> int:
     """Egyszeri futtatasok a parancssorbol (--once input|digest|notify-test). -> kilepesi kod"""
     if what == "notify-test":
         return 0 if notify_test() else 2
@@ -466,7 +471,7 @@ def run_once(what, known, hours=24, dry_run=False):
     return 0 if res == "done" else 2
 
 
-def main():
+def main() -> int:
     """Onallo CLI (fajl-alapu known.json); a szolgaltatas es a konzol a main.py-bol indul."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", choices=["input", "digest", "notify-test"], required=True)

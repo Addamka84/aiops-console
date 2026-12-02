@@ -10,6 +10,8 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Callable, Iterable
+from typing import Any
 
 from merge import merge3
 
@@ -21,16 +23,16 @@ KEEP_REVISIONS = 200
 SCHEMA_VERSION = 2
 
 
-def audit_hash(prev, ts, actor, action, detail):
+def audit_hash(prev: str, ts: str, actor: str, action: str, detail: str) -> str:
     """Az audit hash-lanc egy eleme: az elozo sor hash-e + a sor tartalma. Modositas, torles vagy beszuras megtori a lancot."""
     return hashlib.sha256("\x1f".join((prev, ts, actor, action, detail)).encode("utf-8", "replace")).hexdigest()
 
 
-def _m1_baseline(db):
+def _m1_baseline(db: sqlite3.Connection) -> None:
     """1: a 2026-11-30-i sema (a CREATE TABLE IF NOT EXISTS mar letrehozta): nincs valtozas, csak a verzio kerul be."""
 
 
-def _m2_audit_hash(db):
+def _m2_audit_hash(db: sqlite3.Connection) -> None:
     """2: az audit hash-lanca (hash oszlop), a meglevo sorokra egyszer kiszamolva."""
     cols = {r[1] for r in db.execute("PRAGMA table_info(audit)")}
     if "hash" not in cols:
@@ -44,7 +46,7 @@ def _m2_audit_hash(db):
 MIGRATIONS = {1: _m1_baseline, 2: _m2_audit_hash}
 
 
-def now_iso():
+def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
@@ -53,11 +55,11 @@ class StoreError(Exception):
 
 
 class Store:
-    def __init__(self, path=":memory:"):
+    def __init__(self, path: str = ":memory:") -> None:
         existed = path != ":memory:" and os.path.exists(path) and os.path.getsize(path) > 0
         self.path = path
         self.schema_version, self.schema_warning = 0, ""
-        self.on_audit = None        # hivhato(dict): minden audit-bejegyzes masolata (a VictoriaLogsba kuldi: aiops.queue_audit)
+        self.on_audit: Callable[[dict[str, Any]], Any] | None = None        # hivhato(dict): minden audit-bejegyzes masolata (a VictoriaLogsba kuldi: aiops.queue_audit)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
@@ -107,7 +109,7 @@ class Store:
             r = self.db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
             self._audit_last = r["hash"] if r else ""
 
-    def _migrate(self, existed):
+    def _migrate(self, existed: bool) -> None:
         """A sema a kodban ismert verziora. Elotte (letezo, nem ures fajlnal) egy <db>.pre-v<N> masolat; egy tranzakcioban fut,
         hibanal visszagordul es StoreError (a konzol nem indul). Ujabb adatbazis regebbi kodon: figyelmeztetes, de indul (lasd a szabalyt)."""
         cur = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -137,24 +139,24 @@ class Store:
 
     # ---- konfig-verziok
     @staticmethod
-    def _rev(row, with_content=True):
+    def _rev(row: sqlite3.Row, with_content: bool = True) -> dict[str, Any]:
         d = {"id": row["id"], "key": row["key"], "ts": row["ts"], "author": row["author"], "comment": row["comment"]}
         if with_content:
             d["content"] = json.loads(row["content"])
         return d
 
-    def revision_id(self, key):
+    def revision_id(self, key: str) -> int:
         """Az aktualis verzio azonositoja (0 = nincs); olcso, a hatterszal ezzel figyeli a valtozast."""
         with self.lock:
             r = self.db.execute("SELECT MAX(id) AS m FROM config_rev WHERE key=?", (key,)).fetchone()
         return r["m"] or 0
 
-    def current(self, key):
+    def current(self, key: str) -> dict[str, Any] | None:
         with self.lock:
             r = self.db.execute("SELECT * FROM config_rev WHERE key=? ORDER BY id DESC LIMIT 1", (key,)).fetchone()
         return self._rev(r) if r else None
 
-    def put(self, key, content, author, comment=""):
+    def put(self, key: str, content: Any, author: str, comment: str = "") -> int | None:
         with self.lock:
             cur = self.db.execute("INSERT INTO config_rev (key, ts, author, comment, content) VALUES (?,?,?,?,?)",
                                   (key, now_iso(), author, comment[:300], json.dumps(content, ensure_ascii=False, sort_keys=True)))
@@ -165,30 +167,30 @@ class Store:
             self.db.commit()
         return rid
 
-    def revisions(self, key, limit=50):
+    def revisions(self, key: str, limit: int = 50) -> list[dict[str, Any]]:
         with self.lock:
             rows = self.db.execute("SELECT * FROM config_rev WHERE key=? ORDER BY id DESC LIMIT ?", (key, limit)).fetchall()
         return [self._rev(r, with_content=False) for r in rows]
 
-    def revision(self, key, rid):
+    def revision(self, key: str, rid: int) -> dict[str, Any]:
         with self.lock:
             r = self.db.execute("SELECT * FROM config_rev WHERE key=? AND id=?", (key, rid)).fetchone()
         if not r:
             raise StoreError(f"no such revision: {key}/{rid}")
         return self._rev(r)
 
-    def rollback(self, key, rid, author):
+    def rollback(self, key: str, rid: int, author: str) -> int | None:
         old = self.revision(key, rid)
         return self.put(key, old["content"], author, f"rollback to rev {rid}")
 
     # ---- javaslatok (a felhasznalo hagyja jova)
     @staticmethod
-    def _prop(row):
+    def _prop(row: sqlite3.Row) -> dict[str, Any]:
         d = {k: row[k] for k in ("id", "ts", "author", "key", "base_rev", "comment", "status", "decided_ts", "decided_by")}
         d["content"] = json.loads(row["content"])
         return d
 
-    def add_proposal(self, key, content, author, comment, base_rev):
+    def add_proposal(self, key: str, content: Any, author: str, comment: str, base_rev: int) -> int | None:
         with self.lock:
             cur = self.db.execute("INSERT INTO proposals (ts, author, key, base_rev, content, comment) VALUES (?,?,?,?,?,?)",
                                   (now_iso(), author, key, base_rev, json.dumps(content, ensure_ascii=False, sort_keys=True), comment[:700]))
@@ -196,8 +198,9 @@ class Store:
             self.db.commit()
             return cur.lastrowid
 
-    def proposals(self, status=None, limit=50, before=None):
+    def proposals(self, status: str | None = None, limit: int = 50, before: int | None = None) -> list[dict[str, Any]]:
         """Legujabb elol (id szerint csokkeno); before: csak az ennel kisebb azonositoju javaslatok (lapozas)."""
+        args: list[Any]
         q, args = "SELECT * FROM proposals WHERE 1=1", []
         if status:
             q += " AND status=?"
@@ -209,14 +212,14 @@ class Store:
             rows = self.db.execute(q + " ORDER BY id DESC LIMIT ?", args + [int(limit)]).fetchall()
         return [self._prop(r) for r in rows]
 
-    def proposal(self, pid):
+    def proposal(self, pid: int) -> dict[str, Any]:
         with self.lock:
             r = self.db.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
         if not r:
             raise StoreError(f"no such proposal: {pid}")
         return self._prop(r)
 
-    def merge_preview(self, p):
+    def merge_preview(self, p: dict[str, Any]) -> dict[str, Any]:
         """Elavult (kozben valtozott a konfig) fuggo javaslat osszefesulese az aktualis dokumentumra (merge.py).
         -> {"stale": bool, "merged": dokumentum | None, "conflicts": [utak]}; nem elavultnal merged = a javaslat tartalma."""
         if self.revision_id(p["key"]) == p["base_rev"]:
@@ -229,7 +232,8 @@ class Store:
         merged, conflicts = merge3(base, cur, p["content"])
         return {"stale": True, "merged": None if conflicts else merged, "conflicts": conflicts}
 
-    def decide(self, pid, approve, actor, force=False, validate=None):
+    def decide(self, pid: int, approve: bool, actor: str, force: bool = False,
+               validate: Callable[[str, Any], Any] | None = None) -> int | None:
         """Elfogad (-> uj konfig-verzio) vagy elutasit. Elavult javaslat (kozben valtozott a konfig): haromutas osszefesules az aktualis
         dokumentumra (a masik javaslat valtoztatasa nem vesz el); konfliktusnal csak force-szal fogadhato el (a javaslat tartalma felulir).
         validate: opcionalis hivhato (kulcs, dokumentum) -> dokumentum, hibaja kivetel (az osszefesult eredmenyt ellenorzi)."""
@@ -257,35 +261,35 @@ class Store:
         return rid
 
     # ---- ujdonsag-eszleles (novelty.py): minta-alapvonal, leletek, allapot. A konfig-verziozashoz nem tartozik.
-    def nov_meta(self, k, default=""):
+    def nov_meta(self, k: str, default: str = "") -> str:
         with self.lock:
             r = self.db.execute("SELECT v FROM nov_meta WHERE k=?", (k,)).fetchone()
         return r["v"] if r else default
 
-    def nov_set_meta(self, k, v):
+    def nov_set_meta(self, k: str, v: object) -> None:
         with self.lock:
             self.db.execute("INSERT INTO nov_meta (k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
             self.db.commit()
 
-    def nov_patterns(self, keys):
+    def nov_patterns(self, keys: Iterable[str]) -> dict[str, dict[str, Any]]:
         """kulcs -> sor (dict); egy lekerdezesben (a kulcsok szama nagy lehet, ezert darabolva)."""
-        out = {}
-        keys = list(keys)
+        out: dict[str, dict[str, Any]] = {}
+        keys_l = list(keys)
         with self.lock:
-            for i in range(0, len(keys), 500):
-                part = keys[i:i + 500]
+            for i in range(0, len(keys_l), 500):
+                part = keys_l[i:i + 500]
                 q = "SELECT * FROM nov_patterns WHERE key IN (%s)" % ",".join("?" * len(part))
                 for r in self.db.execute(q, part).fetchall():
                     out[r["key"]] = dict(r)
         return out
 
-    def nov_training_rows(self, limit=40000):
+    def nov_training_rows(self, limit: int = 40000) -> list[dict[str, Any]]:
         """A zaj-tanacsado tanitopeldai: a legutobb latott mintak (host, ident, level, tmpl, source)."""
         with self.lock:
             rs = self.db.execute("SELECT source, host, ident, level, tmpl FROM nov_patterns ORDER BY last_seen DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rs]
 
-    def nov_upsert(self, rows):
+    def nov_upsert(self, rows: Iterable[dict[str, Any]]) -> None:
         """rows: dict-ek (key, source, host, ident, level, tmpl, first_seen, last_seen, total, since, last_spike).
         Letezo kulcsnal: az elso latas a kisebb, az utolso a nagyobb, az osszeg novekszik, a tobbi mezo marad."""
         with self.lock:
@@ -300,7 +304,7 @@ class Store:
             """, rows)
             self.db.commit()
 
-    def nov_rekey(self, fn):
+    def nov_rekey(self, fn: Callable[[dict[str, Any]], tuple[str, str]]) -> tuple[int, int]:
         """Az osszes minta ujrakulcsolasa: fn(sor) -> (uj_kulcs, uj_sablon). Az azonos uj kulcsra eso sorok osszevonodnak
         (osszeg, legkorabbi/legkesobbi latas). Egy tranzakcio: hiba eseten semmi sem valtozik. -> (elotte, utana)"""
         with self.lock:
@@ -330,13 +334,14 @@ class Store:
                 raise
         return len(rows), len(merged)
 
-    def nov_add_findings(self, items):
+    def nov_add_findings(self, items: Iterable[dict[str, Any]]) -> None:
         with self.lock:
             self.db.executemany("""INSERT INTO nov_findings (ts, kind, key, source, host, ident, level, tmpl, hits, baseline)
                                    VALUES (:ts,:kind,:key,:source,:host,:ident,:level,:tmpl,:hits,:baseline)""", items)
             self.db.commit()
 
-    def nov_findings(self, status="open", since=None, limit=100):
+    def nov_findings(self, status: str | None = "open", since: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        args: list[Any]
         q, args = "SELECT * FROM nov_findings WHERE 1=1", []
         if status:
             q += " AND status=?"
@@ -349,12 +354,12 @@ class Store:
         with self.lock:
             return [dict(r) for r in self.db.execute(q, args).fetchall()]
 
-    def nov_finding(self, fid):
+    def nov_finding(self, fid: int | str) -> dict[str, Any] | None:
         with self.lock:
             r = self.db.execute("SELECT * FROM nov_findings WHERE id=?", (int(fid),)).fetchone()
         return dict(r) if r else None
 
-    def nov_dismiss(self, fid=None, actor="system"):
+    def nov_dismiss(self, fid: int | None = None, actor: str = "system") -> int:
         """Egy lelet (vagy mind) elintezettre allitasa. -> az erintett sorok szama"""
         with self.lock:
             if fid is None:
@@ -365,31 +370,32 @@ class Store:
             self.db.commit()
             return cur.rowcount
 
-    def nov_dismiss_ids(self, ids, actor="system", note=""):
+    def nov_dismiss_ids(self, ids: Iterable[int | str], actor: str = "system", note: str = "") -> int:
         """A megadott NYITOTT leletek elintezettre allitasa (tomeges). -> az erintett sorok szama"""
-        ids = [int(i) for i in ids][:500]
-        if not ids:
+        ids_l = [int(i) for i in ids][:500]
+        if not ids_l:
             return 0
         with self.lock:
-            cur = self.db.execute("UPDATE nov_findings SET status='dismissed' WHERE status='open' AND id IN (%s)" % ",".join("?" * len(ids)), ids)
+            cur = self.db.execute("UPDATE nov_findings SET status='dismissed' WHERE status='open' AND id IN (%s)" % ",".join("?" * len(ids_l)), ids_l)
             if cur.rowcount:
                 self._audit(actor, "novelty.dismiss", (note or f"{cur.rowcount} finding(s)")[:200])
             self.db.commit()
             return cur.rowcount
 
-    def nov_pattern_rows(self, limit=60000):
+    def nov_pattern_rows(self, limit: int = 60000) -> list[dict[str, Any]]:
         """A tarolt minta-alapvonal (host, ident, level, tmpl, total): a zajszabaly-javaslatok hatasvizsgalatahoz."""
         with self.lock:
             rs = self.db.execute("SELECT host, ident, level, tmpl, total FROM nov_patterns ORDER BY last_seen DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rs]
 
-    def nov_counts(self):
+    def nov_counts(self) -> dict[str, int]:
         with self.lock:
             p = self.db.execute("SELECT COUNT(*) AS n FROM nov_patterns").fetchone()["n"]
             o = self.db.execute("SELECT COUNT(*) AS n FROM nov_findings WHERE status='open'").fetchone()["n"]
         return {"patterns": p, "open_findings": o}
 
-    def nov_prune(self, keep_since_iso, max_patterns=100000, findings_keep_iso=None, max_findings=500):
+    def nov_prune(self, keep_since_iso: str, max_patterns: int = 100000, findings_keep_iso: str | None = None,
+                  max_findings: int = 500) -> None:
         with self.lock:
             self.db.execute("DELETE FROM nov_patterns WHERE last_seen < ?", (keep_since_iso,))
             self.db.execute("""DELETE FROM nov_patterns WHERE key IN
@@ -405,7 +411,7 @@ class Store:
                                 LIMIT ?)""", (max_findings,))
             self.db.commit()
 
-    def nov_autodismiss(self, before_iso, severe_levels):
+    def nov_autodismiss(self, before_iso: str, severe_levels: Iterable[str]) -> int:
         """A `before_iso`-nal regebbi, nyitott, NEM sulyos leletek lezarasa (a rendszer zarja, az auditban latszik). -> sorok szama"""
         lv = list(severe_levels)
         with self.lock:
@@ -417,7 +423,7 @@ class Store:
             return cur.rowcount
 
     # ---- supervisor (supervisor.py): futasok jelentesei. A konfig-verziozashoz nem tartozik.
-    def sup_add_run(self, mode, model, status, secs, tokens, report, keep=200):
+    def sup_add_run(self, mode: str, model: str, status: str, secs: float, tokens: int, report: Any, keep: int = 200) -> int | None:
         with self.lock:
             cur = self.db.execute("INSERT INTO sup_runs (ts, mode, model, status, secs, tokens, report) VALUES (?,?,?,?,?,?,?)",
                                   (now_iso(), mode, model, status, round(float(secs), 1), int(tokens), json.dumps(report, ensure_ascii=False)))
@@ -425,7 +431,7 @@ class Store:
             self.db.commit()
             return cur.lastrowid
 
-    def sup_runs(self, limit=20, with_report=True):
+    def sup_runs(self, limit: int = 20, with_report: bool = True) -> list[dict[str, Any]]:
         with self.lock:
             rows = self.db.execute("SELECT * FROM sup_runs ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
         out = []
@@ -443,27 +449,27 @@ class Store:
     # ---- incidensek: allapot, jegyzet, visszajelzes (maga az incidens a VictoriaLogs pipeline:ai esemenyeiben van)
     INC_STATES = ("open", "acknowledged", "resolved")
 
-    def inc_meta(self, ids):
+    def inc_meta(self, ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         """-> {inc: {state, owner, ts, actor, feedback(dict|None)}} a megadott incidensekre (nincs sor: nincs kulcs = 'open')."""
-        ids = list(ids)
-        out = {}
+        ids_l = list(ids)
+        out: dict[str, dict[str, Any]] = {}
         with self.lock:
-            for i in range(0, len(ids), 500):
-                part = ids[i:i + 500]
+            for i in range(0, len(ids_l), 500):
+                part = ids_l[i:i + 500]
                 q = f"SELECT * FROM inc_state WHERE inc IN ({','.join('?' * len(part))})"
                 for r in self.db.execute(q, part):
                     out[r["inc"]] = {"state": r["state"], "owner": r["owner"], "ts": r["ts"], "actor": r["actor"],
                                      "feedback": json.loads(r["feedback"]) if r["feedback"] else None}
         return out
 
-    def _inc_row(self, inc, actor):
+    def _inc_row(self, inc: str, actor: str) -> sqlite3.Row:
         cur = self.db.execute("SELECT * FROM inc_state WHERE inc=?", (inc,)).fetchone()
         if cur is None:
             self.db.execute("INSERT INTO inc_state (inc, state, owner, ts, actor) VALUES (?, 'open', '', ?, ?)", (inc, now_iso(), actor))
             cur = self.db.execute("SELECT * FROM inc_state WHERE inc=?", (inc,)).fetchone()
         return cur
 
-    def inc_set_state(self, inc, state, actor, owner=None):
+    def inc_set_state(self, inc: str, state: str, actor: str, owner: str | None = None) -> None:
         if state not in self.INC_STATES:
             raise StoreError(f"state must be one of {', '.join(self.INC_STATES)}")
         with self.lock:
@@ -477,14 +483,14 @@ class Store:
             self._audit(actor, "incident.state", f"{inc}: {cur['state']} -> {state}" + (f", owner {owner}" if "owner" in body else ""))
             self.db.commit()
 
-    def inc_add_note(self, inc, text, actor):
+    def inc_add_note(self, inc: str, text: str, actor: str) -> None:
         with self.lock:
             self._inc_row(inc, actor)
             self.db.execute("INSERT INTO inc_events (inc, ts, actor, kind, body) VALUES (?, ?, ?, 'note', ?)", (inc, now_iso(), actor, json.dumps({"text": text})))
             self._audit(actor, "incident.note", f"{inc}: {text[:120]}")
             self.db.commit()
 
-    def inc_set_feedback(self, inc, fb, actor):
+    def inc_set_feedback(self, inc: str, fb: dict[str, Any], actor: str) -> None:
         """A legutobbi visszajelzes szamit (a minosegi statisztikaban); a korabbiak az idovonalon maradnak."""
         with self.lock:
             self._inc_row(inc, actor)
@@ -493,7 +499,7 @@ class Store:
             self._audit(actor, "incident.feedback", f"{inc}: " + ", ".join(f"{k}={v}" for k, v in fb.items() if k != "comment"))
             self.db.commit()
 
-    def inc_events(self, inc):
+    def inc_events(self, inc: str) -> list[dict[str, Any]]:
         with self.lock:
             rows = self.db.execute("SELECT * FROM inc_events WHERE inc=? ORDER BY id", (inc,)).fetchall()
         return [{"ts": r["ts"], "actor": r["actor"], "kind": r["kind"], "body": json.loads(r["body"])} for r in rows]
@@ -501,7 +507,7 @@ class Store:
     # ---- visszajatszasok (egy tarolt digest / incidens ujrafuttatasa masik modellel / a mai konfiguracioval)
     REPLAY_KEEP = 200
 
-    def replay_add(self, actor, source, kind, model, notes):
+    def replay_add(self, actor: str, source: str, kind: str, model: str, notes: Any) -> int | None:
         """-> az uj futas azonositoja, vagy None, ha mar fut egy (egyszerre egy: a modellgep terhelese miatt)."""
         with self.lock:
             if self.db.execute("SELECT COUNT(*) FROM replays WHERE status='running'").fetchone()[0]:
@@ -513,18 +519,18 @@ class Store:
             self.db.commit()
             return cur.lastrowid
 
-    def replay_finish(self, rid, result=None, error=""):
+    def replay_finish(self, rid: int, result: Any = None, error: str = "") -> None:
         with self.lock:
             self.db.execute("UPDATE replays SET status=?, done_ts=?, error=?, result=? WHERE id=?",
                             ("error" if error else "done", now_iso(), str(error)[:500], json.dumps(result) if result is not None else "", rid))
             self.db.commit()
 
-    def replay_running(self):
+    def replay_running(self) -> int:
         with self.lock:
             return self.db.execute("SELECT COUNT(*) FROM replays WHERE status='running'").fetchone()[0]
 
     @staticmethod
-    def _replay(r, with_result=True):
+    def _replay(r: sqlite3.Row, with_result: bool = True) -> dict[str, Any]:
         d = {"id": r["id"], "ts": r["ts"], "actor": r["actor"], "source": r["source"], "kind": r["kind"], "model": r["model"],
              "status": r["status"], "done_ts": r["done_ts"], "error": r["error"], "notes": json.loads(r["notes"] or "[]")}
         res = json.loads(r["result"]) if r["result"] else None
@@ -538,17 +544,17 @@ class Store:
                             "secs": res.get("secs")}
         return d
 
-    def replay_list(self, limit=50):
+    def replay_list(self, limit: int = 50) -> list[dict[str, Any]]:
         with self.lock:
             rows = self.db.execute("SELECT * FROM replays ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
         return [self._replay(r, with_result=False) for r in rows]
 
-    def replay_get(self, rid):
+    def replay_get(self, rid: int | str) -> dict[str, Any] | None:
         with self.lock:
             r = self.db.execute("SELECT * FROM replays WHERE id=?", (int(rid),)).fetchone()
         return self._replay(r) if r else None
 
-    def _audit(self, actor, action, detail):
+    def _audit(self, actor: str, action: str, detail: str) -> None:
         ts = now_iso()
         h = audit_hash(self._audit_last, ts, actor, action, detail)
         cur = self.db.execute("INSERT INTO audit (ts, actor, action, detail, hash) VALUES (?,?,?,?,?)", (ts, actor, action, detail, h))
@@ -564,29 +570,29 @@ class Store:
             self.db.execute("DELETE FROM audit WHERE ts < ?", (cutoff,))
             self.db.execute("DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?", (self.AUDIT_MAX_ROWS,))
 
-    def count_pending(self, role):
+    def count_pending(self, role: str) -> int:
         """Fuggo javaslatok szama egy SZEREPKORBOL (a szerzo 'read' vagy 'read:<cimke>'): a cimke (X-Actor) szabadon valaszthato, ezert a korlat
         a szerepkorre vonatkozik, nem a cimkere (audit M6). COUNT, nem a javaslatok betoltese."""
         with self.lock:
             return self.db.execute("SELECT COUNT(*) FROM proposals WHERE status = 'pending' AND (author = ? OR author LIKE ?)",
                                    (role, role + ":%")).fetchone()[0]
 
-    def audit(self, actor, action, detail=""):
+    def audit(self, actor: str, action: str, detail: str = "") -> None:
         with self.lock:
             self._audit(actor, action, detail)
             self.db.commit()
 
-    def audit_head(self):
+    def audit_head(self) -> dict[str, Any]:
         """A lanc vege: {id, hash} (ures auditnal id 0) - ezt horgonyozzuk orankent a VictoriaLogsba."""
         with self.lock:
             r = self.db.execute("SELECT id, hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
         return {"id": r["id"], "hash": r["hash"]} if r else {"id": 0, "hash": ""}
 
-    def audit_has(self, aid, h):
+    def audit_has(self, aid: int | str, h: str) -> bool:
         with self.lock:
             return self.db.execute("SELECT 1 FROM audit WHERE id=? AND hash=?", (int(aid), h)).fetchone() is not None
 
-    def audit_verify(self, last=None):
+    def audit_verify(self, last: int | None = None) -> dict[str, Any]:
         """A hash-lanc ellenorzese (az utolso `last` soron, vagy az egeszen). A legregebbi vizsgalt sor a kiindulas: annak hash-et
         elfogadjuk (az ido szerinti forgatas a lanc elejet levagja), minden tovabbit ujraszamolunk. -> {ok, checked, first_id, last_id, broken}"""
         with self.lock:
@@ -601,7 +607,7 @@ class Store:
         return {"ok": not broken, "checked": len(rows), "first_id": rows[0]["id"] if rows else 0,
                 "last_id": rows[-1]["id"] if rows else 0, "broken": broken[:20]}
 
-    def audit_list(self, limit=100):
+    def audit_list(self, limit: int = 100) -> list[dict[str, Any]]:
         with self.lock:
             rows = self.db.execute("SELECT ts, actor, action, detail FROM audit ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]

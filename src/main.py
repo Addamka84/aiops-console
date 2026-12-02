@@ -16,7 +16,7 @@ import runtime
 from store import Store
 
 
-def main():
+def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", choices=["input", "digest", "notify-test"])
     ap.add_argument("--hours", type=int, default=24)

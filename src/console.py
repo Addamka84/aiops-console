@@ -17,6 +17,8 @@ import json
 import os
 import re
 import time
+from collections.abc import Awaitable, Callable, Container, Iterable
+from typing import Any, NoReturn
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
@@ -53,7 +55,7 @@ UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
 
 
 class Actor:
-    def __init__(self, role, label):
+    def __init__(self, role: str, label: str) -> None:
         self.role = role
         self.name = f"{role}:{label}" if label else role
 
@@ -155,15 +157,15 @@ class DigestIn(BaseModel):
     hours: int | None = None
 
 
-def pretty(doc):
+def pretty(doc: Any) -> list[str]:
     return json.dumps(doc, indent=1, sort_keys=True, ensure_ascii=False).splitlines()
 
 
-def unified(old, new):
+def unified(old: Any, new: Any) -> str:
     return "\n".join(difflib.unified_diff(pretty(old), pretty(new), "current", "proposed", lineterm="", n=2))
 
 
-def next_digest():
+def next_digest() -> str:
     now = core.utcnow()
     hh, mm = (int(x) for x in core.CFG["DIGEST_UTC"].split(":"))
     t = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
@@ -172,7 +174,7 @@ def next_digest():
     return core.iso(t)
 
 
-def create_app(rt, tokens=None):
+def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None) -> FastAPI:
     if tokens is None:
         tokens = {"read": os.environ.get("CONSOLE_READ_TOKEN", "").strip(), "operator": os.environ.get("CONSOLE_OPERATOR_TOKEN", "").strip(),
                   "admin": os.environ.get("CONSOLE_ADMIN_TOKEN", "").strip(), "metrics": os.environ.get("CONSOLE_METRICS_TOKEN", "").strip()}
@@ -191,7 +193,7 @@ def create_app(rt, tokens=None):
                   event="console.token.duplicate", level="warning")
     fails: collections.defaultdict = collections.defaultdict(collections.deque)   # kliens-cim -> a hibas probak ideje (monoton, mp)
 
-    def failure(ip):
+    def failure(ip: str) -> bool:
         now = time.monotonic()
         q = fails[ip]
         while q and now - q[0] > 60:
@@ -202,8 +204,8 @@ def create_app(rt, tokens=None):
                 fails.pop(k, None)
         return len(q) > AUTH_FAIL_LIMIT
 
-    def authed(need):
-        def dep(request: Request, authorization: str | None = Header(None), x_actor: str | None = Header(None)):
+    def authed(need: str) -> Callable[[Request, str | None, str | None], Actor]:
+        def dep(request: Request, authorization: str | None = Header(None), x_actor: str | None = Header(None)) -> Actor:
             if not any(tokens.get(r) for r in ROLES):
                 raise HTTPException(503, "no API tokens configured (set CONSOLE_READ_TOKEN / CONSOLE_OPERATOR_TOKEN / CONSOLE_ADMIN_TOKEN)")
             got = (authorization or "")[7:].strip() if (authorization or "").lower().startswith("bearer ") else ""
@@ -226,7 +228,7 @@ def create_app(rt, tokens=None):
 
     read, operator, admin = authed("read"), authed("operator"), authed("admin")
 
-    def metrics_reader(request: Request, authorization: str | None = Header(None), x_actor: str | None = Header(None)):
+    def metrics_reader(request: Request, authorization: str | None = Header(None), x_actor: str | None = Header(None)) -> Actor:
         """A /metrics: a kulon metrika-token (csak ez a vegpont) VAGY barmely szerepkor tokenje (read vagy feljebb)."""
         mt = tokens.get("metrics")
         got = (authorization or "")[7:].strip() if (authorization or "").lower().startswith("bearer ") else ""
@@ -235,7 +237,7 @@ def create_app(rt, tokens=None):
         return read(request, authorization, x_actor)
 
     @app.middleware("http")
-    async def guard(request: Request, call_next):
+    async def guard(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         if request.method in ("POST", "PUT", "PATCH"):
             cl = request.headers.get("content-length")
             if cl is None and request.headers.get("transfer-encoding"):
@@ -257,15 +259,15 @@ def create_app(rt, tokens=None):
             resp.headers["Cache-Control"] = "no-store"
         return resp
 
-    def vl_down(e):
+    def vl_down(e: BaseException) -> str:
         core.log(f"console: VictoriaLogs error: {type(e).__name__}: {e}", key="console_vl", event="console.vl.error", level="error", error=type(e).__name__)
         return "VictoriaLogs query failed (details in the service log)"
 
-    def check_key(key):
+    def check_key(key: str) -> None:
         if key not in runtime.KEYS:
             raise HTTPException(404, f"unknown config key {key!r}; expected one of {', '.join(runtime.KEYS)}")
 
-    def fail(e):
+    def fail(e: Exception) -> NoReturn:
         if isinstance(e, runtime.DocError):
             raise HTTPException(422, {"errors": e.errors})
         raise HTTPException(409 if "stale" in str(e) or "already" in str(e) else 404, str(e))
@@ -283,7 +285,7 @@ def create_app(rt, tokens=None):
         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache",
     }
 
-    def ui_file(name):
+    def ui_file(name: str) -> Response:
         with open(os.path.join(UI_DIR, name), "rb") as f:
             return Response(f.read(), media_type=ui_types[name], headers=ui_headers)
 
@@ -297,7 +299,7 @@ def create_app(rt, tokens=None):
             raise HTTPException(404, "not found")
         return ui_file(name)
 
-    def brief(r):
+    def brief(r: object) -> dict[str, Any] | None:
         """A nyitott /last csak a metaadatot adja (nem a naplotartalmat, a hosztokat, a belso vegpontot): a reszletek a tokenes /api/v1/status-ban vannak."""
         if not isinstance(r, dict):
             return None
@@ -464,7 +466,7 @@ def create_app(rt, tokens=None):
         return {"level": level, "mapped": mapped}
 
     # ------------------------------------------------------------ topologia: proba es lefedettseg
-    def topo_of(content):
+    def topo_of(content: dict[str, Any] | None) -> topology.Topology:
         doc = content if content is not None else (store.current("topology") or {"content": {}})["content"]
         try:
             runtime.validate_doc("topology", doc)
@@ -551,6 +553,7 @@ def create_app(rt, tokens=None):
         err, bt = supervisor.check_coverage_query(query)
         if err:
             raise HTTPException(422, {"errors": [err]})
+        assert bt is not None    # check_coverage_query: hiba nelkul mindig van backtest
         try:
             doc = runtime.validate_doc("rules", dict(cur, rules=rls + [r]))
         except runtime.DocError as e:
@@ -607,7 +610,7 @@ def create_app(rt, tokens=None):
         pid = store.add_proposal(body.key, doc, who.name, body.comment, store.revision_id(body.key))
         return {"id": pid, "status": "pending", "diff": unified(cur, doc)}
 
-    def prop_view(p, with_diff=True):
+    def prop_view(p: dict[str, Any], with_diff: bool = True) -> dict[str, Any]:
         out = {k: p[k] for k in ("id", "ts", "author", "key", "comment", "status", "decided_ts", "decided_by", "base_rev")}
         out["stale"] = p["status"] == "pending" and store.revision_id(p["key"]) != p["base_rev"]
         proposed = p["content"]
@@ -727,10 +730,10 @@ def create_app(rt, tokens=None):
     # ------------------------------------------------------------ incidensek: lista, reszletek, allapot, jegyzet, visszajelzes
     SEV_ORDER = {s: i for i, s in enumerate(core.SEVERITIES)}
 
-    def inc_heads(hours, limit):
+    def inc_heads(hours: int, limit: int) -> list[dict[str, Any]]:
         return vlogs.vl_query(f"_time:{int(hours)}h pipeline:ai kind:incident | sort by (_time desc) | limit {int(limit)}", timeout=20)
 
-    def inc_issues(hours, parents=None):
+    def inc_issues(hours: int, parents: Iterable[str] | None = None) -> dict[str, list[dict[str, Any]]]:
         flt = f" parent:in({','.join(json.dumps(p) for p in parents)})" if parents else ""
         rows = vlogs.vl_query(f"_time:{int(hours)}h pipeline:ai kind:issue{flt} | sort by (_time desc) | limit 3000", timeout=20)
         by: dict = {}
@@ -744,7 +747,7 @@ def create_app(rt, tokens=None):
             v.sort(key=lambda i: -SEV_ORDER.get(i["severity"], -1))
         return by
 
-    def inc_view(hd, issues, meta):
+    def inc_view(hd: dict[str, Any], issues: list[dict[str, Any]], meta: dict[str, Any] | None) -> dict[str, Any]:
         m = meta or {}
         top = issues[0] if issues else None
         return {"id": hd.get("id"), "time": hd.get("_time"), "alert": hd.get("alert", ""), "summary": str(hd.get("_msg", "")).removeprefix("[AI incident] "),
@@ -753,11 +756,11 @@ def create_app(rt, tokens=None):
                 "root_hypothesis": hd.get("root_hypothesis", ""), "root_confidence": hd.get("root_confidence", ""),
                 "state": m.get("state", "open"), "owner": m.get("owner", ""), "state_ts": m.get("ts"), "feedback": m.get("feedback")}
 
-    def inc_check(inc):
+    def inc_check(inc: str) -> None:
         if not INC_ID_RX.match(inc):
             raise HTTPException(404, "unknown incident id")
 
-    def inc_head(inc):
+    def inc_head(inc: str) -> dict[str, Any]:
         inc_check(inc)
         try:
             rows = vlogs.vl_query(f"_time:400d pipeline:ai kind:incident id:={json.dumps(inc)} | limit 1", timeout=20)
@@ -795,7 +798,7 @@ def create_app(rt, tokens=None):
         meta = store.inc_meta(str(h.get("id", "")) for h in heads)
         fbs = [m["feedback"] for m in meta.values() if m.get("feedback")]
 
-        def rate(key, good, skip=("n/a", "unsure")):
+        def rate(key: str, good: str, skip: Container[str] = ("n/a", "unsure")) -> dict[str, Any]:
             vals = [f.get(key) for f in fbs if f.get(key) not in skip]
             return {"good": sum(1 for v in vals if v == good), "rated": len(vals),
                     "rate": round(sum(1 for v in vals if v == good) / len(vals), 3) if vals else None}
@@ -858,7 +861,7 @@ def create_app(rt, tokens=None):
         return {"ok": True}
 
     # ------------------------------------------------------------ visszajatszas: egy tarolt futas ujra, masik modellel / a mai konfiguracioval
-    def run_head(rid):
+    def run_head(rid: str) -> dict[str, Any]:
         if not RUN_ID_RX.match(rid):
             raise HTTPException(422, {"errors": ["source must be a digest or incident id like incident-2026-11-25T10:30:57Z"]})
         try:
@@ -869,7 +872,7 @@ def create_app(rt, tokens=None):
             raise HTTPException(404, "unknown digest or incident id")
         return rows[0]
 
-    def run_view(hd):
+    def run_view(hd: dict[str, Any]) -> dict[str, Any]:
         """Egy tarolt futas osszevetheto alakja (a visszajatszas eredmenyevel azonos mezok)."""
         try:
             issues = inc_issues(400 * 24, [hd["id"]]).get(hd["id"], [])
@@ -885,7 +888,7 @@ def create_app(rt, tokens=None):
                 "guard_notes": [x for x in str(hd.get("guard_notes", "")).split(" | ") if x],
                 "secs": hd.get("secs"), "prompt_tokens": hd.get("prompt_tokens"), "out_tokens": hd.get("out_tokens")}
 
-    def replay_worker(rid, job, model):
+    def replay_worker(rid: int, job: dict[str, Any], model: str) -> None:
         try:
             cur = store.current("known")
             known = knownrules.Known(data=cur["content"]) if cur else knownrules.Known(data={})
@@ -947,10 +950,10 @@ def create_app(rt, tokens=None):
     # ------------------------------------------------------------ karbantartasi ablakok
     MAINT_KEEP_ENDED = dt.timedelta(days=7)
 
-    def maint_doc():
+    def maint_doc() -> dict[str, Any]:
         return (store.current("maintenance") or {"content": {"windows": []}})["content"]
 
-    def maint_save(doc, who, comment):
+    def maint_save(doc: dict[str, Any], who: Actor, comment: str) -> None:
         now = core.utcnow().replace(tzinfo=None)
         doc = {"windows": [w for w in doc.get("windows", [])   # a 7 napnal regebben lezart ablakok kikerulnek
                            if (maintenance.parse_ts(w.get("end")) or now) > now - MAINT_KEEP_ENDED]}
@@ -977,7 +980,7 @@ def create_app(rt, tokens=None):
             raise HTTPException(422, {"errors": ["start must be a UTC time like 2026-11-25T18:00:00Z"]})
         doc = maint_doc()
         wid = body.id or f"mw-{start.strftime('%Y%m%d-%H%M%S')}"
-        w = {"id": wid, "targets": [t.strip() for t in body.targets], "start": maintenance.fmt_ts(start),
+        w: dict[str, Any] = {"id": wid, "targets": [t.strip() for t in body.targets], "start": maintenance.fmt_ts(start),
              "end": maintenance.fmt_ts(start + dt.timedelta(hours=body.hours)), "include_dependents": body.include_dependents}
         if body.note.strip():
             w["note"] = redact(body.note.strip())
@@ -1005,7 +1008,7 @@ def create_app(rt, tokens=None):
         return {"ok": True}
 
     # ------------------------------------------------------------ snooze: ideiglenes nemitas lejarati idovel
-    def snooze_views():
+    def snooze_views() -> list[dict[str, Any]]:
         now = core.utcnow().replace(tzinfo=None)
         out = []
         for s in (store.current("known") or {"content": {}})["content"].get("snoozes", []):

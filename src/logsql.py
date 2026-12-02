@@ -5,6 +5,7 @@ a Supervisor szabalyvazlatainak visszateszje es a szabaly-ellenorzes ne fuggjon 
 """
 import datetime as dt
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import prefilter
@@ -14,7 +15,7 @@ import vlogs
 FIELD_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,39}$")
 
 
-def check_query(q):
+def check_query(q: Any) -> str | None:
     """A szuro ellenorzese (NEM fut le): csak szuro, csovek nelkul. -> hibauzenet vagy None."""
     if not isinstance(q, str) or not q.strip():
         return "query must be a non-empty LogsQL filter"
@@ -39,7 +40,7 @@ def check_query(q):
     return None
 
 
-def parens_ok(bare):
+def parens_ok(bare: str) -> bool:
     """A zarojelek sorrendben is egyensulyban vannak (a melyseg sosem negativ). Kulonben pl. 'x) OR (y' kilepne a burkolo zarojelbol, es az
     'OR' ag az idoablakon KIVUL keresne (audit M1). A szovegeket ("...") a hivo mar kivagta."""
     depth = 0
@@ -50,16 +51,16 @@ def parens_ok(bare):
     return depth == 0
 
 
-def esc(v):
+def esc(v: Any) -> str:
     return str(v).replace("\\", "\\\\").replace('"', '\\"')
 
 
-def group_filter(group):
+def group_filter(group: Mapping[str, Any] | None) -> str:
     """{"host": "a", "appname": "b"} -> host:"a" appname:"b" (a lekerdezesbe szurt ertekek escape-elve)."""
     return " ".join(f'{k}:"{esc(v)}"' for k, v in (group or {}).items() if FIELD_RX.match(k))
 
 
-def evidence_rows(query, group, t_from, t_to, limit=8):
+def evidence_rows(query: str, group: Mapping[str, Any] | None, t_from: dt.datetime, t_to: dt.datetime, limit: int = 8) -> list[dict[str, Any]]:
     """A szuro (csoportra szukitett) sorai az ablakban: [{host, ident, msg, hits}], a leggyakoribb sablonok elol."""
     gf = group_filter(group)
     q = (f"_time:[{core.iso(t_from)}, {core.iso(t_to)}] ({query}) {gf} | collapse_nums | "
@@ -75,12 +76,12 @@ def evidence_rows(query, group, t_from, t_to, limit=8):
     return out
 
 
-def stats_query(query, group_by, window_filter):
+def stats_query(query: str, group_by: Iterable[str], window_filter: str) -> str:
     by = f"by ({', '.join(group_by)}) " if group_by else ""
     return f"{window_filter} ({query}) | stats {by}count() as hits".strip()
 
 
-def backtest(spec, hours, now=None):
+def backtest(spec: Mapping[str, Any], hours: float, now: dt.datetime | None = None) -> dict[str, Any]:
     """Egy szuro hatasa a mult `hours` orajara (nem atfedo `window_min` perces vedrek; az elo kiertekeles csuszo ablak, ez kozelito).
     spec: {query, mode (count|absent), threshold, window_min, cooldown_min, group_by}.
     -> {"hours", "window_min", "events": [{time, group, hits, fires}], "firings": n, "total": n, "samples": [{msg, hits}], "buckets"}"""

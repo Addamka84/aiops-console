@@ -17,6 +17,8 @@ import json
 import subprocess
 import sys
 import threading
+from collections.abc import Callable, Iterable
+from typing import Any
 
 try:                                   # Python 3.11+
     import re._constants as _c
@@ -51,15 +53,15 @@ _UNBOUNDED = 32      # ennel nagyobb felso hatar 'korlatlannak' szamit
 _REPEATS = {_c.MAX_REPEAT, _c.MIN_REPEAT}
 
 
-def _is_rep(op, av):
+def _is_rep(op: Any, av: Any) -> bool:
     return op in _REPEATS and (av[1] == _c.MAXREPEAT or av[1] > _UNBOUNDED)
 
 
-def _items(sub):
+def _items(sub: Any) -> list[Any]:
     return list(sub.data) if hasattr(sub, "data") else list(sub)
 
 
-def _children(op, av):
+def _children(op: Any, av: Any) -> list[list[Any]]:
     if op in _REPEATS or op == getattr(_c, "POSSESSIVE_REPEAT", None):
         return [_items(av[2])]
     if op == _c.SUBPATTERN:
@@ -75,7 +77,7 @@ def _children(op, av):
     return []
 
 
-def _contains(items, pred):
+def _contains(items: Iterable[Any], pred: Callable[[Any, Any], bool]) -> bool:
     for op, av in items:
         if pred(op, av):
             return True
@@ -93,7 +95,7 @@ _CATS = {"CATEGORY_DIGIT": _DIG, "CATEGORY_NOT_DIGIT": _ALPH - _DIG, "CATEGORY_S
 VERY_BROAD = 85      # ennyi jel a 96-bol: '.', '\S', '[^x]' jellegu osztaly
 
 
-def _cset(op, av):
+def _cset(op: Any, av: Any) -> frozenset[str] | None:
     """Az egyetlen jelre illeszkedo csomopont jelkeszlete (ASCII-mintan) vagy None."""
     if op == _c.LITERAL:
         return frozenset([chr(av)])
@@ -118,7 +120,7 @@ def _cset(op, av):
     return None
 
 
-def _rep_set(op, av):
+def _rep_set(op: Any, av: Any) -> frozenset[str] | None:
     """Korlatlan ismetles egyetlen jelosztaly felett -> a jelkeszlet, egyebkent None."""
     if not _is_rep(op, av):
         return None
@@ -126,14 +128,14 @@ def _rep_set(op, av):
     return _cset(*body[0]) if len(body) == 1 else None
 
 
-def _min_width(op, av):
+def _min_width(op: Any, av: Any) -> int:
     try:
         return _p.SubPattern(_p.State(), [(op, av)]).getwidth()[0]
     except Exception:  # noqa: BLE001
         return 1
 
 
-def structural_problem(rx):
+def structural_problem(rx: str) -> str | None:
     """-> None vagy az elutasitas oka (futtatas nelkuli elemzes)."""
     if len(rx) > MAX_LEN:
         return f"regex is longer than {MAX_LEN} characters"
@@ -142,7 +144,7 @@ def structural_problem(rx):
     except Exception:  # noqa: BLE001 - a fordithatatlan regexet mas ellenorzes jelzi
         return None
 
-    def walk(items):
+    def walk(items: Iterable[Any]) -> str | None:
         for op, av in items:
             if _is_rep(op, av):
                 body = _items(av[2])
@@ -159,7 +161,7 @@ def structural_problem(rx):
     m = walk(tree)
     if m:
         return m
-    def seq(items):
+    def seq(items: Iterable[Any]) -> str | None:
         prev = None
         for op, av in items:
             cs = _rep_set(op, av)
@@ -183,7 +185,7 @@ def structural_problem(rx):
     return None
 
 
-def _path_broad(items):
+def _path_broad(items: Iterable[Any]) -> int:
     """A nagyon szeles korlatlan ismetlesek szama egy illeszkedesi uton (alternacional az agak maximuma, nem az osszege)."""
     n = 0
     for op, av in items:
@@ -197,7 +199,7 @@ def _path_broad(items):
     return n
 
 
-def _rep_char(op, av):
+def _rep_char(op: Any, av: Any) -> str:
     """Egy jel, amire a csomopont illeszkedik (a felfujt proba-szoveghez)."""
     if op == _c.LITERAL:
         return chr(av)
@@ -221,7 +223,7 @@ def _rep_char(op, av):
     return ""
 
 
-def attack_strings(rx):
+def attack_strings(rx: str) -> list[str]:
     """A regex sajat elotagjaval kezdodo, minden ismetlesnel az ismetelt resszel felfujt, a vegen elbukó szovegek."""
     try:
         tree = _items(_p.parse(rx))
@@ -244,7 +246,7 @@ def attack_strings(rx):
     return out[:24]
 
 
-def check(regexes, timeout=TIMEOUT_S):
+def check(regexes: Iterable[Any], timeout: float = TIMEOUT_S) -> str | None:
     """-> None (rendben) vagy a hibauzenet (a gyanus regex elejevel). Az ervenytelen (nem fordulo) regexet kihagyja: azt mas ellenorzes jelzi."""
     import re
     todo = []

@@ -70,7 +70,7 @@ _KEEPALIVE_RX = re.compile(r"^(-1|\d+[smh]?)$")
 _HHMM_RX = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
-def _coerce(key, spec, v):
+def _coerce(key: str, spec: dict[str, Any], v: Any) -> tuple[Any, str | None]:
     """-> (ertek, hiba)"""
     t = spec["type"]
     if t == "int":
@@ -92,7 +92,7 @@ def _coerce(key, spec, v):
         items = v.split(",") if isinstance(v, str) else v
         if not isinstance(items, list):
             return None, "must be a comma separated list of tasks"
-        out = []
+        out: list[str] = []
         for x in items:
             x = str(x).strip()
             if not x:
@@ -141,10 +141,12 @@ def _coerce(key, spec, v):
 RETIRED = {"DETECTOR_MODE", "DETECTOR_INTERVAL_S"}
 
 
-def validate(overrides):
+def validate(overrides: Any) -> tuple[dict[str, Any], list[str]]:
     """-> (tisztitott felulirasok, hibak)"""
     if not isinstance(overrides, dict):
         return {}, ["the settings document must be a JSON object"]
+    clean: dict[str, Any]
+    errs: list[str]
     clean, errs = {}, []
     for k, v in overrides.items():
         if k in RETIRED:
@@ -169,19 +171,19 @@ def validate(overrides):
     return clean, errs
 
 
-def effective(overrides):
+def effective(overrides: dict[str, Any] | None) -> dict[str, Any]:
     out = {k: core.ENV_CFG[k] for k in SPEC}
     out.update({k: v for k, v in (overrides or {}).items() if k in SPEC})
     return {k: (list(v) if isinstance(v, list) else v) for k, v in out.items()}
 
 
-def apply(overrides):
+def apply(overrides: dict[str, Any] | None) -> None:
     """Az ervenyes beallitasok beirasa a futo CFG-be (a hatterszal minden kovetkezo korben ezt latja)."""
     for k, v in effective(overrides).items():
         core.CFG[k] = v
 
 
-def describe():
+def describe() -> list[dict[str, Any]]:
     """A UI/API szamara: a beallitasok leirasa az alapertekekkel."""
     out = []
     for k, s in SPEC.items():

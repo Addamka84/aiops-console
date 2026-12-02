@@ -3,6 +3,8 @@ alkalmazasa (Known: zaj, snooze, must_keep, ismert ugyek), a must_keep-utkozes e
 import datetime as dt
 import json
 import re
+from collections.abc import Iterable
+from typing import Any
 
 import regex_guard
 from core import CFG, utcnow
@@ -10,11 +12,11 @@ from core import CFG, utcnow
 MUST_KEEP_MAX, MUST_KEEP_MAX_LEN = 200, 300
 
 
-def validate_known(d):
+def validate_known(d: Any) -> list[str]:
     """A known-dokumentum ellenorzese -> hibak listaja (ures = rendben). A '_' kezdetu kulcsok megjegyzesek."""
     if not isinstance(d, dict):
         return ["the document must be a JSON object"]
-    errs = []
+    errs: list[str] = []
     for k in d:
         if k not in ("context", "noise", "known_issues", "snoozes", "must_keep") and not str(k).startswith("_"):
             errs.append(f"{k}: unknown top-level key")
@@ -127,7 +129,7 @@ def validate_known(d):
     return errs
 
 
-def must_keep_conflict(rx, lines):
+def must_keep_conflict(rx: Any, lines: Iterable[str]) -> str | None:
     """Az elnyelo regex (zaj / snooze) illeszkedik-e a must_keep mintasorok valamelyikere? -> az elso illeszkedo sor vagy None.
     A mintasorban a szamok <N> helyorzok is lehetnek (mint a novelty-sablonokban): ezt egy tobbjegyu szamra cserelve is probaljuk."""
     try:
@@ -159,7 +161,7 @@ GENERIC_ALERT_CANARIES = ("[FIRING] DiskSmartFailed x1 Lemez SMART hiba (FAILED 
                           "[FIRING] NFSServerNotResponding x1 NFS server somehost not responding", "x")
 
 
-def parse_until(v):
+def parse_until(v: Any) -> dt.datetime | None:
     """'2026-01-31T12:00:00Z' -> datetime (naiv UTC) | None ha ervenytelen."""
     if not isinstance(v, str):
         return None
@@ -170,7 +172,7 @@ def parse_until(v):
 
 
 class Known:
-    def __init__(self, path=None, data=None):
+    def __init__(self, path: str | None = None, data: dict[str, Any] | None = None) -> None:
         if data is None:
             path = path or CFG["KNOWN_FILE"]
             with open(path, encoding="utf-8") as f:
@@ -181,7 +183,7 @@ class Known:
         # Lejarati idovel ideiglenesen elnemitott sorok: a lejarat az osztalyozas pillanataban szamit (nincs ujratoltes)
         self.snoozes = [{"id": s["id"], "regex": s["regex"], "rx": re.compile(s["regex"]),
                          "until": parse_until(s["until"]), "note": s.get("note", "")} for s in d.get("snoozes", [])]
-        self.issues = []
+        self.issues: list[dict[str, Any]] = []
         for k in d.get("known_issues", []):
             self.issues.append({
                 "id": k["id"], "note": k["note"],
@@ -190,14 +192,14 @@ class Known:
                 "match_alert": re.compile(k["match_alert"], re.I) if k.get("match_alert") else None,
             })
 
-    def alert_issue(self, text):
+    def alert_issue(self, text: Any) -> dict[str, Any] | None:
         """Egy riasztas szovegere illeszkedo ismert ugy (csak a kifejezett 'match_alert' regex szamit) vagy None."""
         for ki in self.issues:
             if ki["match_alert"] is not None and ki["match_alert"].search(str(text or "")):
                 return ki
         return None
 
-    def classify_idx(self, text, now=None):
+    def classify_idx(self, text: str, now: dt.datetime | None = None) -> tuple[str, Any]:
         """-> ('noise', index) | ('snooze', snooze_dict) | ('known', issue_dict) | ('keep', None)"""
         for i, rx in enumerate(self.noise):
             if rx.search(text):
@@ -212,14 +214,14 @@ class Known:
                 return "known", ki
         return "keep", None
 
-    def classify_row(self, text):
+    def classify_row(self, text: str) -> tuple[str, dict[str, Any] | None]:
         """-> ('noise', None) | ('known', issue) | ('keep', None); az aktiv snooze zajnak szamit"""
         kind, what = self.classify_idx(text)
         if kind == "snooze":
             return "noise", None
         return kind, (what if kind == "known" else None)
 
-    def post_filter(self, issues):
+    def post_filter(self, issues: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """A modell kimenetebol kiveszi az ismert ugyeket. -> (megtartott, eldobott)"""
         keep, dropped = [], []
         for i in issues:

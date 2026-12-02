@@ -13,6 +13,7 @@ import math
 import re
 import threading
 import time
+from collections.abc import Iterable
 from typing import Any
 
 import lifecycle
@@ -26,7 +27,7 @@ MIN_RETRAIN_S = 300                    # konfig-valtozas utan is legfeljebb ilye
 FOLDS = 5
 
 
-def feats(ident, level, tmpl):
+def feats(ident: Any, level: Any, tmpl: Any) -> set[str]:
     w = TOK.findall((str(ident) + " " + str(tmpl)).lower())
     f = set(w) | {a + "_" + b for a, b in zip(w, w[1:])}
     f.add("LVL_" + str(level))
@@ -37,7 +38,7 @@ def feats(ident, level, tmpl):
 class NB:
     """Binaris Naive Bayes; y=1: zaj. score() = a zaj naplo-esely-hanyadosa (log-odds)."""
 
-    def fit(self, X, y):
+    def fit(self, X: Iterable[Iterable[str]], y: Iterable[int]) -> "NB":
         self.c: dict = {}
         self.n = [0, 0]
         for f, t in zip(X, y):
@@ -51,7 +52,7 @@ class NB:
         self.d0, self.d1 = self.n[0] + 1, self.n[1] + 1
         return self
 
-    def score(self, f):
+    def score(self, f: Iterable[str]) -> float:
         s = self.prior
         for k in f:
             v = self.c.get(k)
@@ -60,21 +61,24 @@ class NB:
         return s
 
 
-def _fold(key):
+def _fold(key: str) -> int:
     return int(hashlib.sha1(key.encode("utf-8", "replace")).hexdigest(), 16) % FOLDS
 
 
-def _text(r):
+def _text(r: dict[str, Any]) -> str:
     return f"{r['host']} | {r['ident']} | {r['tmpl']}"
 
 
-def _norm_line(s):
+def _norm_line(s: Any) -> str:
     return re.sub(r"\d+", "<N>", str(s)).strip()
 
 
-def label(rows, known):
+Labelled = tuple[str, int, set[str], dict[str, Any]]
+
+
+def label(rows: Iterable[dict[str, Any]], known: Any) -> list[Labelled]:
     """-> [(csoport, y, jellemzok, sor)]; y=1 zaj, y=0 fontos; a tobbi sor kimarad."""
-    out = []
+    out: list[Labelled] = []
     for r in rows:
         kind, what = known.classify_idx(_text(r))
         if kind == "noise":
@@ -84,7 +88,8 @@ def label(rows, known):
     return out
 
 
-def train(rows, known, must_keep=(), min_noise=MIN_NOISE, min_important=MIN_IMPORTANT):
+def train(rows: Iterable[dict[str, Any]], known: Any, must_keep: Iterable[Any] = (), min_noise: int = MIN_NOISE,
+          min_important: int = MIN_IMPORTANT) -> dict[str, Any]:
     """-> Model-dict vagy None (kevés tanitopelda). A kuszob a csoportos keresztvalidacio visszatartott, FONTOS soraibol szarmazik."""
     data = label(rows, known)
     nn = sum(1 for d in data if d[1] == 1)
@@ -124,28 +129,28 @@ def train(rows, known, must_keep=(), min_noise=MIN_NOISE, min_important=MIN_IMPO
 class Advisor:
     """Hatterszalon tanul (a hivo nem var ra); ha nincs kesz modell, nincs pontszam (a lelet marad ugyanugy)."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.store: Any = None
-        self.m = None
+        self.m: dict[str, Any] | None = None
         self.error = ""
-        self._rev = None
+        self._rev: Any = None
         self._lock = threading.Lock()
         self._training = False
         self._last_try = 0.0
 
-    def attach(self, store):
+    def attach(self, store: Any) -> None:
         self.store = store
 
     @staticmethod
-    def enabled():
+    def enabled() -> bool:
         import core
         return core.CFG.get("NOISE_ADVISOR", "on") == "on"
 
-    def _doc(self):
+    def _doc(self) -> Any:
         cur = self.store.current("known") if self.store else None
         return (cur or {"content": {}})["content"]
 
-    def ensure(self):
+    def ensure(self) -> None:
         """Szukseg eseten (nincs modell / 6 oras / a known valtozott) elinditja az ujratanitast a hatterben. Nem blokkol."""
         if not self.store or not self.enabled():
             return
@@ -162,7 +167,7 @@ class Advisor:
             return
         lifecycle.start(self._train, "noise-advisor", args=(rev,))
 
-    def _train(self, rev):
+    def _train(self, rev: Any) -> None:
         try:
             import knownrules
             import core
@@ -178,7 +183,7 @@ class Advisor:
         finally:
             self._training = False
 
-    def score(self, f, known=None):
+    def score(self, f: dict[str, Any], known: Any = None) -> tuple[float, bool] | None:
         """f: novelty-lelet (host, ident, level, tmpl). -> (pontszam, valoszinuleg_zaj) vagy None, ha nincs kesz modell."""
         m = self.m
         if not m or not m.get("ready"):
@@ -193,9 +198,9 @@ class Advisor:
             likely = False
         return round(s, 1), likely
 
-    def info(self):
+    def info(self) -> dict[str, Any]:
         m = self.m
-        base = {"enabled": self.enabled(), "state": "off" if not self.enabled() else "learning", "error": self.error}
+        base: dict[str, Any] = {"enabled": self.enabled(), "state": "off" if not self.enabled() else "learning", "error": self.error}
         if m is not None:
             if m.get("ready"):
                 base.update({"state": "ready", "n_noise": m["n_noise"], "n_important": m["n_important"], "tau": round(m["tau"], 1),

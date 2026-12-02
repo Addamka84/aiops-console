@@ -9,30 +9,32 @@ A modul nem importal semmit a projektbol (az aiops es tarsai importaljak).
 """
 import threading
 import time
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
 
 STOP = threading.Event()
 _lock = threading.Lock()
-_threads: list = []
-_wakers: list = []   # a hurkok sajat ebreszto esemenyei (aiops.WAKE, supervisor.RUN_NOW): leallitaskor ezeket is jelezzuk
+_threads: list[threading.Thread] = []
+_wakers: list[threading.Event] = []   # a hurkok sajat ebreszto esemenyei (aiops.WAKE, supervisor.RUN_NOW): leallitaskor ezeket is jelezzuk
 
 
-def stopping():
+def stopping() -> bool:
     return STOP.is_set()
 
 
-def sleep(seconds):
+def sleep(seconds: float) -> bool:
     """Varakozas, ami leallitasra azonnal visszater. -> True, ha le kell allni."""
     return STOP.wait(max(0.0, seconds))
 
 
-def on_stop(event):
+def on_stop(event: threading.Event) -> None:
     """Egy esemeny, amin egy hurok var: leallitaskor ezt is jelezzuk, hogy a varakozasbol azonnal kijojjon."""
     with _lock:
         if event not in _wakers:
             _wakers.append(event)
 
 
-def start(target, name, args=(), kwargs=None):
+def start(target: Callable[..., object], name: str, args: Iterable[Any] = (), kwargs: Mapping[str, Any] | None = None) -> threading.Thread:
     """Daemon szal inditasa es nyilvantartasba vetele. -> a Thread."""
     t = threading.Thread(target=target, args=args, kwargs=kwargs or {}, daemon=True, name=name)
     with _lock:
@@ -42,12 +44,12 @@ def start(target, name, args=(), kwargs=None):
     return t
 
 
-def running():
+def running() -> list[threading.Thread]:
     with _lock:
         return [t for t in _threads if t.is_alive()]
 
 
-def stop_all(timeout=10.0):
+def stop_all(timeout: float = 10.0) -> list[str]:
     """Jelzi a leallast, felebreszti a varakozo hurkokat, es osszesen legfeljebb `timeout` masodpercig var a szalakra.
     -> a meg futo szalak neve (ures lista = minden leallt). Utana a STOP jelzes ervenyben marad; ujrainditas elott reset()."""
     STOP.set()
@@ -66,6 +68,6 @@ def stop_all(timeout=10.0):
     return left
 
 
-def reset():
+def reset() -> None:
     """Ujrainditashoz / tesztekhez: a STOP jelzes torlese (a meg futo szalakat nem erinti)."""
     STOP.clear()
