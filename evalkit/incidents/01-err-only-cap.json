@@ -70,9 +70,6 @@
     "hosts": [
       "vm-app-04"
     ],
-    "guard_must": [
-      "error-level only"
-    ],
     "input_must": [
       "== ALERT that triggered this analysis",
       "container gallerix exited",
@@ -80,6 +77,11 @@
     ],
     "input_forbid": [
       "dead shim"
+    ]
+  },
+  "canned_expect": {
+    "guard_must": [
+      "error-level only"
     ]
   }
 }

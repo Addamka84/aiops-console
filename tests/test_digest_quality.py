@@ -97,7 +97,22 @@ class StaleGuardTests(IsolatedTestCase):
     def test_timed_rows_skip_noise(self):
         k = knownrules.Known()
         raw = {"a": [], "b": [], "d": [{"host": "homesrv3", "appname": "immich_server", "_msg": "Error x", "hits": "3", "last": "2026-11-24T04:02:00.5Z"}]}
-        self.assertEqual(guards.timed_rows(k, raw), [("homesrv3", "immich_server", dt.datetime(2026, 11, 24, 4, 2), 3, None)])
+        self.assertEqual(guards.timed_rows(k, raw), [("homesrv3", "immich_server", dt.datetime(2026, 11, 24, 4, 2), 3, None, "error x")])
+
+    def test_stale_found_by_the_quoted_message_without_the_source_name(self):
+        """2026-12-02 (incident quality gate, qwen3.5:9b): 'Backup Job Failure' with only the message quoted stayed 'ongoing'."""
+        k = knownrules.Known(data={})
+        raw = {"b": [{"_HOSTNAME": "vm-app-06", "SYSLOG_IDENTIFIER": "backup-run", "PRIORITY": "3", "_msg": "upload failed: connection timed out",
+                      "hits": "14", "first": "2026-11-20T04:10:00Z", "last": "2026-11-20T05:55:00Z"}]}
+        rows = guards.timed_rows(k, raw)
+        end = dt.datetime(2026, 11, 20, 12, 0)
+        quoted = self.mk("Backup Job Failure", ["vm-app-06"], ev="upload failed: connection timed out")
+        out, notes = guards.guard_stale([quoted], rows, end)
+        self.assertEqual((out[0]["status"], out[0]["severity"]), ("resolved", "low"), notes)
+        vague = self.mk("Backup Job Failure", ["vm-app-06"], ev="timed out")                  # tul rovid idezet: nem azonosit sort
+        self.assertEqual(guards.guard_stale([vague], rows, end)[0][0]["status"], "ongoing")
+        other_host = self.mk("Backup Job Failure", ["vm-app-04"], ev="upload failed: connection timed out")
+        self.assertEqual(guards.guard_stale([other_host], rows, end)[0][0]["status"], "ongoing")
 
 
 class Alpha33Tests(IsolatedTestCase):

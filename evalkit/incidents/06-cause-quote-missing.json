@@ -58,7 +58,8 @@
       }
     ]
   },
-  "expect": {
+  "expect": {},
+  "canned_expect": {
     "cause_basis_in": [
       "inferred"
     ]

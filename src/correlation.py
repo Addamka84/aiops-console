@@ -230,13 +230,17 @@ def describe(topo: Any, info: dict[str, Any]) -> list[str]:
     """A modell bemenetenek sorai a gyokerok-jelolt hipotezisrol (a nevek a topologiabol)."""
     if not info.get("root"):
         return []
-    nm = lambda c: topo.assets[c].get("name") or c  # noqa: E731
+    # A tarolt korrelacio (visszajatszas) a mostaninal regebbi topologiara epulhet: az azota torolt eszkoz a sajat azonositojaval szerepel
+    # (KeyError helyett; a hianyzo mezok alapertekkel). 2026-12-02, az incidens-minosegmeres talalta.
+    nm = lambda c: (topo.assets.get(c) or {}).get("name") or c  # noqa: E731
+    cis = info.get("cis") or []
+    conf = info.get("confidence") or 0
     L = [f"== Root-cause HYPOTHESIS computed from the topology (not a certainty): {nm(info['root'])} "
-         f"(it explains {int(round(info['confidence'] * len(info['cis'])))} of {len(info['cis'])} affected items, confidence {info['confidence']})."]
-    if info["alternatives"]:
+         f"(it explains {int(round(conf * len(cis)))} of {len(cis)} affected items, confidence {conf})."]
+    if info.get("alternatives"):
         L.append("   Other possible origins: " + ", ".join(nm(c) for c in info["alternatives"]) + ".")
     sd = info.get("suspected_dependency")
     if sd:
         L.append(f"   A shared dependency without its own alert may be the cause: {nm(sd['ci'])} (would explain {sd['explains']} of {sd['of']} independent origins).")
-    L.append(f"   Potentially impacted items (downstream of the hypothesis): {info['impacted']}.")
+    L.append(f"   Potentially impacted items (downstream of the hypothesis): {info.get('impacted', 0)}.")
     return L

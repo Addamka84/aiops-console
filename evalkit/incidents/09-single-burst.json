@@ -41,7 +41,9 @@
     ]
   },
   "expect": {
-    "max": "low",
+    "max": "low"
+  },
+  "canned_expect": {
     "guard_must": [
       "single short burst"
     ]

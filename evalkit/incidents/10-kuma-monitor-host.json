@@ -63,7 +63,9 @@
     "no_hosts": [
       "monitor-01"
     ],
-    "max": "medium",
+    "max": "medium"
+  },
+  "canned_expect": {
     "guard_must": [
       "Uptime Kuma monitor target"
     ]

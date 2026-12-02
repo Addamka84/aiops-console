@@ -1,7 +1,7 @@
 {
   "id": "stale-resolved",
   "synthetic": true,
-  "desc": "Daily digest: backup errors stopped six hours before the end of the window; the model still says high/ongoing.",
+  "desc": "Daily digest: backup errors stopped six hours before the end of the window; the model still says high/ongoing. The canned answer has the shape qwen3.5:9b gave on 2026-12-02: no source name, only the message quoted.",
   "job": {
     "kind": "digest",
     "window_from": "2026-11-19T12:00:00Z",
@@ -26,14 +26,14 @@
     "issues": [
       {
         "id": "",
-        "title": "backup-run failing on vm-app-06",
+        "title": "Backup Job Failure",
         "severity": "high",
         "status": "ongoing",
         "known_issue": false,
         "hosts": [
           "vm-app-06"
         ],
-        "evidence": "backup-run: upload failed: connection timed out (x14)",
+        "evidence": "upload failed: connection timed out",
         "likely_cause": "Offsite target unreachable",
         "cause_quote": "upload failed: connection timed out",
         "suggested_action": "Check the service log and restart it if needed."
@@ -41,7 +41,9 @@
     ]
   },
   "expect": {
-    "max": "low",
+    "max": "low"
+  },
+  "canned_expect": {
     "guard_must": [
       "no matching lines in the last 2"
     ]

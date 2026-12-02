@@ -59,9 +59,11 @@
     ]
   },
   "expect": {
+    "max": "medium"
+  },
+  "canned_expect": {
     "cause_basis_in": [
       "log"
-    ],
-    "max": "medium"
+    ]
   }
 }

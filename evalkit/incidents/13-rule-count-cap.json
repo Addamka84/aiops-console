@@ -57,11 +57,13 @@
   },
   "expect": {
     "max": "medium",
-    "guard_must": [
-      "configured severity of the alert's rule"
-    ],
     "input_must": [
       "thumbnail worker crashed"
+    ]
+  },
+  "canned_expect": {
+    "guard_must": [
+      "configured severity of the alert's rule"
     ]
   }
 }

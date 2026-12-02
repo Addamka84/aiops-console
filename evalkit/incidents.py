@@ -13,8 +13,11 @@ Case file (one JSON object per file, in a case directory; `_set.json` in the sam
   raw       {a: syslog rows, b: journald rows, c: alert/Kuma events, d: docker rows, e: boots}  (the prefilter.collect shape)
   evidence  [{host, ident, msg, hits, prio}]   log lines behind the alert, before noise rules (journald / rule / detector queries)
   known / topology / rules   optional, override the set's
+  bypass_noise   optional: ignore the noise rules and snoozes (measure the model on a line the live noise list would hide)
   canned    the model's JSON answer for the canned run (usually a typical real-model mistake the guards must fix)
-  expect    skipped, min, max, hosts, no_hosts, must, forbid, issues_max, side_min, cause_basis_in, input_must, input_forbid, guard_must
+  canned_expect  extra expectations for the canned run only (e.g. guard_must: "this guard must step in"); a real model that answers
+            well needs no correction, so these do not apply to it
+  expect    skipped (must skip), skip_ok (a skip is also fine), min, max, hosts, no_hosts, must, forbid, issues_max, side_min, cause_basis_in, input_must, input_forbid, guard_must
 
 Verdicts: "final" judges the result after every guard; "raw" judges the parsed model answer alone (severity, hosts, text, issue count), to show
 what the guards add. A real model is not deterministic: with --runs N a case passes when it passes in more than half of the runs.
@@ -38,9 +41,10 @@ import vlogs
 from guards import SEVERITIES
 
 CANNED = "canned"
-EXPECT_KEYS = {"skipped", "min", "max", "hosts", "no_hosts", "must", "forbid", "issues_max", "side_min", "cause_basis_in",
+EXPECT_KEYS = {"skipped", "skip_ok", "min", "max", "hosts", "no_hosts", "must", "forbid", "issues_max", "side_min", "cause_basis_in",
                "input_must", "input_forbid", "guard_must"}
-CASE_KEYS = {"id", "desc", "synthetic", "job", "raw", "evidence", "known", "topology", "rules", "canned", "expect", "_comment"}
+CASE_KEYS = {"id", "desc", "synthetic", "job", "raw", "evidence", "known", "topology", "rules", "canned", "expect", "canned_expect", "_comment",
+             "bypass_noise"}
 RAW_SECTIONS = ("a", "b", "c", "d", "e")
 
 
@@ -90,10 +94,11 @@ def check_case(case: Any, name: str = "?") -> None:
             raise CaseError(f"{name}: job.{k} missing")
     if job["kind"] not in ("incident", "digest"):
         raise CaseError(f"{name}: job.kind must be incident or digest")
-    exp = case["expect"]
-    bad = set(exp) - EXPECT_KEYS
-    if bad:
-        raise CaseError(f"{name}: unknown expect key(s) {sorted(bad)}")
+    for part in ("expect", "canned_expect"):
+        bad = set(case.get(part) or {}) - EXPECT_KEYS
+        if bad:
+            raise CaseError(f"{name}: unknown {part} key(s) {sorted(bad)}")
+    exp = {**case["expect"], **(case.get("canned_expect") or {})}
     for k in ("min", "max"):
         if k in exp and exp[k] not in SEVERITIES:
             raise CaseError(f"{name}: expect.{k} must be one of {SEVERITIES}")
@@ -207,7 +212,7 @@ def judge_issues(issues: list[dict[str, Any]], exp: dict[str, Any], summary: str
 def judge_final(res: dict[str, Any], exp: dict[str, Any], user: str) -> list[str]:
     """Every expectation on the result after the guards (skip, side issues, cause basis, model input, guard notes)."""
     if res.get("skipped"):
-        return [] if exp.get("skipped") else [f"skipped without a model call ({res['skipped']})"]
+        return [] if exp.get("skipped") or exp.get("skip_ok") else [f"skipped without a model call ({res['skipped']})"]
     if exp.get("skipped"):
         return ["expected to be skipped without a model call, but the model was called"]
     issues = res.get("issues") or []
@@ -247,7 +252,9 @@ def judge_raw(res: dict[str, Any], exp: dict[str, Any], content: str | None) -> 
 def run_case(case: dict[str, Any], defaults: dict[str, Any], model: str = CANNED, url: str | None = None) -> dict[str, Any]:
     """One run of one case through jobs._run_job(replay=True). -> {ok_final, ok_raw, fails_final, fails_raw, top_final, top_raw, secs, ...}"""
     captured: dict[str, Any] = {}
-    known_doc = case.get("known", defaults.get("known")) or {}
+    known_doc = dict(case.get("known", defaults.get("known")) or {})
+    if case.get("bypass_noise"):           # a modell minoseget meri egy olyan soron, amelyet az eles zajlista mar elnyelne
+        known_doc.update(noise=[], snoozes=[])
     known = knownrules.Known(data=known_doc)
     pool: Any = _CannedPool() if model == CANNED else llm.EndpointPool([url or ""], model)
     job = dict(case["job"])
@@ -256,12 +263,15 @@ def run_case(case: dict[str, Any], defaults: dict[str, Any], model: str = CANNED
     with _patched(case, defaults, model, captured), contextlib.redirect_stdout(log_buf):
         try:
             res = jobs.run_job(job, known, pool, model=None if model == CANNED else model, replay=True)
-        except jobs.ReplayError as e:
-            return {"id": case["id"], "error": str(e), "ok_final": False, "ok_raw": False, "fails_final": [f"error: {e}"],
-                    "fails_raw": [f"error: {e}"], "top_final": "-", "top_raw": "-", "secs": round(time.monotonic() - t0, 1)}
+        except Exception as e:  # noqa: BLE001 - egy eset hibaja (ReplayError vagy a lanc kivetele) az eset eredmenye, nem allitja le a futast
+            msg = str(e) if isinstance(e, jobs.ReplayError) else f"{type(e).__name__}: {e}"
+            return {"id": case["id"], "error": msg, "ok_final": False, "ok_raw": False, "fails_final": [f"error: {msg}"],
+                    "fails_raw": [f"error: {msg}"], "top_final": "-", "top_raw": "-", "secs": round(time.monotonic() - t0, 1)}
     user = captured.get("user", "")
-    ff = judge_final(res, case["expect"], user)
-    fr, top_raw = judge_raw(res, case["expect"], captured.get("content"))
+    # canned_expect: csak a gepelt valaszra ervenyes (pl. "ez a vedelem lepjen kozbe"); egy valodi modell jo valaszanal nincs mit javitani
+    exp = {**case["expect"], **(case.get("canned_expect") or {})} if model == CANNED else case["expect"]
+    ff = judge_final(res, exp, user)
+    fr, top_raw = judge_raw(res, exp, captured.get("content"))
     return {"id": case["id"], "ok_final": not ff, "ok_raw": not fr, "fails_final": ff, "fails_raw": fr,
             "top_final": "skip" if res.get("skipped") else _top(res.get("issues") or []), "top_raw": top_raw,
             "secs": res.get("secs", 0), "tokens": captured.get("tokens"), "guard_notes": res.get("guard_notes") or [],

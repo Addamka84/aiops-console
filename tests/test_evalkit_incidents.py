@@ -64,6 +64,14 @@ class PublicSetTests(IsolatedTestCase):
             for bad in ("192" + ".168.", "homesrv", "homenas", "nihil"):     # osszefuzve: a kiadas privatadat-szuroje a forrasban sem enged literalt
                 self.assertNotIn(bad, text, name)
 
+    def test_bypass_noise_lets_the_model_see_a_noise_line(self):
+        case = copy.deepcopy(next(c for c in self.cases if c["id"] == "noise-only-skip"))
+        self.assertTrue(inc.run_case(case, self.defaults)["ok_final"])            # zaj: modellhivas nelkul kimarad
+        case["bypass_noise"] = True
+        r = inc.run_case(case, self.defaults)
+        self.assertFalse(r["ok_final"])                                           # most a modell is lefut (a gepelt valasz 'critical')
+        self.assertIn("model was called", r["fails_final"][0])
+
     def test_global_state_is_restored(self):
         before = (prefilter.collect, vlogs.vl_query, llm.ollama_chat, core.TOPOLOGY, core.RULES, core.DIGEST_EXTRAS, core.CFG["MODEL"])
         inc.run_all(self.cases[:3], self.defaults)
@@ -108,6 +116,10 @@ class JudgeTests(IsolatedTestCase):
         self.assertTrue(inc.judge_final({"skipped": "noise"}, {}, ""))
         self.assertTrue(inc.judge_final({"issues": []}, {"skipped": True}, ""))
 
+    def test_skip_ok_accepts_both(self):
+        self.assertEqual(inc.judge_final({"skipped": "noise"}, {"skip_ok": True, "max": "low"}, ""), [])
+        self.assertTrue(inc.judge_final({"issues": [{"severity": "high", "hosts": []}]}, {"skip_ok": True, "max": "low"}, ""))
+
     def test_regressions(self):
         base = {"cases": [{"id": "a", "ok_final": True}, {"id": "b", "ok_final": False}, {"id": "c", "ok_final": True}]}
         now = {"cases": [{"id": "a", "ok_final": False}, {"id": "b", "ok_final": False}, {"id": "c", "ok_final": True}, {"id": "d", "ok_final": False}]}
@@ -138,6 +150,26 @@ class RealModelTests(IsolatedTestCase):
         self.assertEqual(len(posts), 3)
         self.assertEqual(posts[0][2]["model"], "m:1")
 
+    def test_canned_expect_does_not_apply_to_a_real_model(self):
+        good = copy.deepcopy(self.case["canned"])
+        good["issues"][0]["severity"] = "medium"                  # jo valasz: nincs mit korlatozni, a vedelem nem lep kozbe
+        srv, url = start(make_ollama(models=("m:1",), chat_content=good))
+        try:
+            rep = inc.run_all([self.case], self.defaults, model="m:1", url=url)
+        finally:
+            srv.shutdown()
+        self.assertTrue(self.case["canned_expect"]["guard_must"])
+        self.assertTrue(rep["cases"][0]["ok_final"], rep["cases"][0]["fails_final"])
+
+    def test_a_crash_in_the_pipeline_is_the_case_error(self):
+        orig = jobs.guard_burst
+        jobs.guard_burst = lambda *a, **kw: 1 / 0
+        try:
+            rep = inc.run_all([self.case], self.defaults)
+        finally:
+            jobs.guard_burst = orig
+        self.assertIn("ZeroDivisionError", rep["cases"][0]["error"])
+
     def test_unreachable_endpoint_is_an_error_not_a_crash(self):
         rep = inc.run_all([self.case], self.defaults, model="m:1", url="http://127.0.0.1:9")
         self.assertIn("no reachable", rep["cases"][0]["error"])
@@ -150,6 +182,17 @@ class CliTests(IsolatedTestCase):
         self.assertEqual(quiet(run.main, ["incidents", "--judge", "raw"]), 2)
         self.assertEqual(quiet(run.main, ["incidents", "--model", "m:1"]), 1)              # valodi modell --url nelkul
         self.assertEqual(quiet(run.main, ["incidents", "--only", "nincs-ilyen"]), 1)
+
+    def test_known_override_replaces_the_set_config(self):
+        with open(os.path.join(CASES, "_set.json"), encoding="utf-8") as f:
+            known = json.load(f)["known"]
+        known["noise"].append("\\| sshd-session \\| .*kex_exchange_identification")     # a szkenner-sor zaj lesz: az eset modellhivas nelkul kimarad
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "known.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(known, f)
+            self.assertEqual(quiet(run.main, ["incidents", "--only", "scanner-ssh-reset", "--known", p]), 2)
+            self.assertEqual(quiet(run.main, ["incidents", "--only", "scanner-ssh-reset"]), 0)
 
     def test_json_and_baseline(self):
         with tempfile.TemporaryDirectory() as d:

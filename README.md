@@ -109,6 +109,7 @@ python -m evalkit incidents --model qwen3.5:9b --url http://ollama:11434 --runs 
   appear, skip without a model call, side issues, cause label, what the model input must contain. The canned answers carry typical model mistakes, so
   the run checks that input assembly and every guard still work. With a real model it scores the raw answer and the result after the guards
   (a case passes in more than half of `--runs`); `--baseline` lists the cases that got worse. A real-model run only reports (exit 0): answers vary.
+  Checks that only fit the canned answer ("this guard must step in") go to `canned_expect`; `--known` / `--topology` run the cases with another config.
 - Exit code `0` = the gates passed, `2` = a safety gate failed (usable in CI).
 - CI runs `python tools/eval_gate.py` on every push: the good rule set must pass, a deliberately broad one must be caught; every incident case must pass
   after the guards, and must fail on the canned answers alone.

@@ -84,6 +84,13 @@ class CorrelationTests(IsolatedTestCase):
         self.assertIn("homenas2", text)
         self.assertEqual(correlation.describe(self.t, {"root": None}), [])
 
+    def test_describe_a_stored_correlation_with_assets_no_longer_in_the_topology(self):
+        """2026-12-02 (the incident quality gate found it): replaying an incident whose root was later removed from the topology raised KeyError."""
+        old = {"root": "esx-gone", "cis": ["esx-gone", "vm-gone"], "confidence": 1.0, "alternatives": ["also-gone"]}   # no 'impacted' (old record)
+        text = "\n".join(correlation.describe(self.t, old))
+        self.assertIn("HYPOTHESIS computed from the topology (not a certainty): esx-gone", text)
+        self.assertIn("also-gone", text)
+
     def test_no_root_hypothesis_with_a_single_dependent(self):
         """2026-11-25: a NAS SMART alert and an unrelated PulseAudio error on a dependent host became 'root homenas2, confidence 1.0'."""
         info = correlation.analyze(self.t, [item("smart", "DiskSmartFailed homenas2", ["homenas2"]), item("pa", "pulseaudio", ["homesrv3"])])

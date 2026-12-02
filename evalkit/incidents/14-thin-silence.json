@@ -49,7 +49,9 @@
     ]
   },
   "expect": {
-    "max": "medium",
+    "max": "medium"
+  },
+  "canned_expect": {
     "guard_must": [
       "thin evidence"
     ]

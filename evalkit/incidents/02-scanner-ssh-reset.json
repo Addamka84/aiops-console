@@ -60,11 +60,13 @@
   },
   "expect": {
     "max": "low",
-    "guard_must": [
-      "not in the evidence: gallerix"
-    ],
     "input_must": [
       "kex_exchange_identification"
+    ]
+  },
+  "canned_expect": {
+    "guard_must": [
+      "not in the evidence: gallerix"
     ]
   }
 }

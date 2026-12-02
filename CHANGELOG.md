@@ -4,6 +4,17 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.54] - 2026-12-02
+
+Lab run of the incident gate (qwen3.5:9b, 3 runs per case, public cases): raw answer 8/14, after the guards 14/14 (before the guard fix below: 10/14).
+
+### Fixed
+- Guards (stale, resolved, single burst, error-level cap in the digest, Uptime Kuma monitor host) now also find an issue's evidence lines when the model quotes the log message but not the source name (same host, normalised message of at least 12 characters in the title or evidence). Found by the first lab run of the incident gate: qwen3.5:9b described a backup failure as "Backup Job Failure", quoting only the message, and the issue stayed "ongoing/medium" six hours after the errors stopped. **Trade-off:** the guards apply a little more often, so a few more issues are capped or closed.
+- Replaying an incident whose correlation names a device that was later removed from the topology no longer fails with `KeyError`; the device is named by its id.
+
+### Changed
+- `evalkit incidents`: `canned_expect` holds the checks that only make sense for the canned answer (a given guard must step in, a given cause label); a real model that answers well needs no correction and is not judged on them. `expect.skip_ok` (a skip is also correct), case flag `bypass_noise` (measure the model on a line the live noise list would hide), `--known` / `--topology` (use another config, e.g. the live one, instead of the case set's). A crash in the pipeline is reported as that case's error instead of stopping the run.
+
 ## [2.0.0-alpha.53] - 2026-12-02
 
 ### Added

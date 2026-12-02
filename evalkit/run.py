@@ -218,6 +218,10 @@ def cmd_incidents(a):
     from . import incidents as inc
     try:
         cases, defaults = inc.load_cases(a.cases)
+        for key in ("known", "topology"):          # a halmaz _set.json-ja helyett (az esetek sajat dokumentuma tovabbra is elsobbseget elvez)
+            if getattr(a, key):
+                with open(getattr(a, key), encoding="utf-8") as f:
+                    defaults[key] = json.load(f)
     except (OSError, ValueError) as e:
         print(f"cannot load the cases: {e}")
         return 1
@@ -297,6 +301,8 @@ def main(argv=None):
     t.add_argument("--only", help="run only this case id")
     t.add_argument("--judge", choices=("final", "raw"), default="final",
                    help="which verdict sets the exit code of a canned run: after the guards (default) or the raw model answer")
+    t.add_argument("--known", help="noise rules / known issues document (JSON) instead of the case set's (e.g. the live config)")
+    t.add_argument("--topology", help="topology document (JSON) instead of the case set's")
     t.add_argument("--baseline", help="an earlier --json report: list the cases that passed there and fail now")
     t.add_argument("--json", help="write the report to this file")
     a = ap.parse_args(argv)

@@ -185,17 +185,28 @@ def timed_rows(known: Any, raw: dict[str, Any]) -> list[tuple]:
             if known.classify_row(row_text(x, hf, idf))[0] in ("noise", "known"):
                 continue
             out.append((str(x.get(hf, "")).lower(), str(x.get(idf, "")).lower(), parse_ts(x.get("last")), row_level(sec, x),
-                        parse_ts(x.get("first"))))
+                        parse_ts(x.get("first")), _qnorm(str(x.get("_msg", "")))))
     return out
 
 
+_MSG_MIN = 12      # ennyi karakter (normalizalva) kell, hogy az uzenet szovege onmagaban azonositsa a bizonyito sort
+
+
 def _issue_rows(i: dict[str, Any], rows: list[tuple]) -> list[tuple]:
-    """Az ugy bizonyito mintasorai: a hoszt az ugy hosts-listajaban, az azonosito (>= 3 jel) a cimben vagy a bizonyitekban
-    (szokozok nelkul is: 'Home Assistant' ~ 'homeassistant')."""
+    """Az ugy bizonyito mintasorai: a hoszt az ugy hosts-listajaban, es vagy az azonosito (>= 3 jel) a cimben vagy a bizonyitekban
+    (szokozok nelkul is: 'Home Assistant' ~ 'homeassistant'), vagy a sor uzenete (legalabb _MSG_MIN jel, normalizalva) a bizonyitekban /
+    a bizonyitek a sor uzeneteben. 2026-12-02 (az incidens-minosegmeres talalta): a modell 'Backup Job Failure' cimmel, csak az uzenetet
+    idezve irta le a backup-run hibajat, az azonosito nelkul; az elavult-ugy vedelem igy nem talalt bizonyito sort, az ugy 'ongoing' maradt."""
     hosts = {str(h).lower() for h in i.get("hosts", [])}
     text = " ".join(str(i.get(k, "")) for k in ("title", "evidence")).lower()
     flat = re.sub(r"[\s_-]+", "", text)
-    return [r for r in rows if r[0] in hosts and len(r[1]) >= 3 and (r[1] in text or re.sub(r"[\s_-]+", "", r[1]) in flat)]
+    ev_n = _qnorm(str(i.get("evidence", "")))
+    text_n = _qnorm(text)
+
+    def msg_hit(r: tuple) -> bool:
+        m = r[5] if len(r) > 5 else ""
+        return bool(m) and ((len(m) >= _MSG_MIN and m in text_n) or (len(ev_n) >= _MSG_MIN and ev_n in m))
+    return [r for r in rows if r[0] in hosts and ((len(r[1]) >= 3 and (r[1] in text or re.sub(r"[\s_-]+", "", r[1]) in flat)) or msg_hit(r))]
 
 
 def guard_digest_level(issues: Issues, rows: list[tuple], alerts: Sequence[dict] = ()) -> tuple[Issues, Notes]:
