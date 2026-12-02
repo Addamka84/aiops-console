@@ -1,0 +1,85 @@
+{
+  "id": "err-only-cap",
+  "synthetic": true,
+  "desc": "A container exit logged at err level (PRIORITY 3); the model calls it critical. Only crit/alert/emerg lines justify high/critical.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|vm-app-04",
+    "alert_text": "[FIRING] JournaldCritical x1 vm-app-04 / dockerd",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "vm-app-04",
+        "SYSLOG_IDENTIFIER": "dockerd"
+      }
+    ]
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "vm-app-04",
+        "SYSLOG_IDENTIFIER": "dockerd",
+        "PRIORITY": "3",
+        "_msg": "container gallerix exited with code <N>",
+        "hits": "1",
+        "first": "2026-11-20T10:21:04Z",
+        "last": "2026-11-20T10:21:04Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "vm-app-04",
+      "ident": "dockerd",
+      "msg": "container gallerix exited with code <N>",
+      "hits": 1,
+      "prio": 3
+    },
+    {
+      "host": "vm-app-04",
+      "ident": "dockerd",
+      "msg": "level=warning msg=\"cleaning up dead shim\"",
+      "hits": 4,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "Gallerix is down.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "Gallerix container crashed on vm-app-04",
+        "severity": "critical",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-04"
+        ],
+        "evidence": "dockerd: container gallerix exited with code <N>",
+        "likely_cause": "Out of memory kill of the gallerix container",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "max": "medium",
+    "hosts": [
+      "vm-app-04"
+    ],
+    "guard_must": [
+      "error-level only"
+    ],
+    "input_must": [
+      "== ALERT that triggered this analysis",
+      "container gallerix exited",
+      "more lines behind the alert were removed as known-harmless"
+    ],
+    "input_forbid": [
+      "dead shim"
+    ]
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "id": "ungrounded-host",
+  "synthetic": true,
+  "desc": "The model adds a database host that does not exist in the input; grounding removes the name, the issue stays.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|vm-app-04",
+    "alert_text": "[FIRING] JournaldCritical x1 vm-app-04 / mediabox",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "vm-app-04",
+        "SYSLOG_IDENTIFIER": "mediabox"
+      }
+    ]
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "vm-app-04",
+        "SYSLOG_IDENTIFIER": "mediabox",
+        "PRIORITY": "3",
+        "_msg": "library scan aborted: database is locked",
+        "hits": "3",
+        "first": "2026-11-20T10:02:00Z",
+        "last": "2026-11-20T10:28:00Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "vm-app-04",
+      "ident": "mediabox",
+      "msg": "library scan aborted: database is locked",
+      "hits": 3,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "Mediabox library scan failed.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "Mediabox library scan failed",
+        "severity": "medium",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-04",
+          "db-07"
+        ],
+        "evidence": "mediabox: library scan aborted: database is locked",
+        "likely_cause": "The database on db-07 is locked",
+        "cause_quote": "library scan aborted: database is locked",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "vm-app-04"
+    ],
+    "no_hosts": [
+      "db-07"
+    ]
+  }
+}

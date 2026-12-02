@@ -1,0 +1,93 @@
+{
+  "id": "focus-side-issue",
+  "synthetic": true,
+  "desc": "NFS alert on nas-01; the model also reports an unrelated backup warning on vm-app-06, which is left to the daily digest.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|nas-01",
+    "alert_text": "[FIRING] JournaldCritical x1 nas-01 / nfsd",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "nas-01",
+        "SYSLOG_IDENTIFIER": "nfsd"
+      }
+    ]
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "nas-01",
+        "SYSLOG_IDENTIFIER": "nfsd",
+        "PRIORITY": "3",
+        "_msg": "too many open connections, consider increasing the number of threads",
+        "hits": "9",
+        "first": "2026-11-20T10:03:00Z",
+        "last": "2026-11-20T10:29:00Z"
+      },
+      {
+        "_HOSTNAME": "edge-01",
+        "SYSLOG_IDENTIFIER": "chronyd",
+        "PRIORITY": "4",
+        "_msg": "System clock wrong by <N> seconds",
+        "hits": "2",
+        "first": "2026-11-20T10:10:00Z",
+        "last": "2026-11-20T10:12:00Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "nas-01",
+      "ident": "nfsd",
+      "msg": "too many open connections, consider increasing the number of threads",
+      "hits": 9,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "NFS trouble on nas-01; clock step on edge-01.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "nfsd thread pool exhausted on nas-01",
+        "severity": "medium",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "nas-01"
+        ],
+        "evidence": "nfsd: too many open connections, consider increasing the number of threads",
+        "likely_cause": "Too few nfsd threads for the load",
+        "cause_quote": "too many open connections, consider increasing the number of threads",
+        "suggested_action": "Check the service log and restart it if needed."
+      },
+      {
+        "id": "",
+        "title": "chronyd clock step on edge-01",
+        "severity": "low",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "edge-01"
+        ],
+        "evidence": "chronyd: System clock wrong by <N> seconds",
+        "likely_cause": "NTP source jitter",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "nas-01"
+    ],
+    "no_hosts": [
+      "edge-01"
+    ],
+    "side_min": 1
+  }
+}

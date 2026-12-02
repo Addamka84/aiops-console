@@ -1,0 +1,67 @@
+{
+  "id": "rule-count-cap",
+  "synthetic": true,
+  "desc": "A count rule (severity medium) fires on Gallerix errors; the model says high. The rule's configured severity is the ceiling.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "PhotoErrors|vm-app-04",
+    "alert_text": "[FIRING] PhotoErrors x1 vm-app-04",
+    "alert_labels": [
+      {
+        "alertname": "PhotoErrors",
+        "host": "vm-app-04"
+      }
+    ]
+  },
+  "raw": {
+    "d": [
+      {
+        "host": "vm-app-04",
+        "appname": "gallerix",
+        "_msg": "error: thumbnail worker crashed",
+        "hits": "12",
+        "first": "2026-11-20T10:01:00Z",
+        "last": "2026-11-20T10:29:00Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "vm-app-04",
+      "ident": "gallerix",
+      "msg": "error: thumbnail worker crashed",
+      "hits": 12
+    }
+  ],
+  "canned": {
+    "summary": "Gallerix thumbnail errors.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "Gallerix thumbnail worker crashing on vm-app-04",
+        "severity": "high",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-04"
+        ],
+        "evidence": "gallerix: error: thumbnail worker crashed (x12)",
+        "likely_cause": "Corrupt image in the import folder",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "max": "medium",
+    "guard_must": [
+      "configured severity of the alert's rule"
+    ],
+    "input_must": [
+      "thumbnail worker crashed"
+    ]
+  }
+}

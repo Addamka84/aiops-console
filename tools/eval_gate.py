@@ -5,7 +5,9 @@ Usage: python tools/eval_gate.py [--days 1] [--seed 1]   -> exit 0 if every chec
 Checks:
   report  with evalkit/examples/known.good.json   must PASS (no must_keep event suppressed, every real incident surfaced)
   compare good -> evalkit/examples/known.broad.json must FAIL (the change gate must catch a rule that hides must_keep events)
-The second check proves the gate still bites: a gate that always passes would also pass the first check.
+  incidents (canned answers, after the guards)    must PASS (every public incident case: severity, hosts, skip, focus, model input)
+  incidents --judge raw (canned answers alone)    must FAIL (the cases carry real model mistakes that only the guards fix)
+The second and the fourth check prove the gates still bite: a gate that always passes would also pass the first and the third.
 With GITHUB_STEP_SUMMARY set, a markdown table and the report lines are appended to it.
 """
 import argparse
@@ -41,6 +43,10 @@ def main(argv=None):
         checks.append(("report (good rules): safety gates pass", 0, rc, out))
         rc, out = evalkit("compare", "--data", data, "--base", GOOD, "--candidate", BROAD)
         checks.append(("compare (broad rules): change gate fails", 2, rc, out))
+    rc, out = evalkit("incidents")
+    checks.append(("incidents (canned answers, after the guards): pass", 0, rc, out))
+    rc, out = evalkit("incidents", "--judge", "raw")
+    checks.append(("incidents (canned answers alone): fail", 2, rc, out))
     ok = True
     rows = []
     for name, want, got, out in checks:
@@ -54,6 +60,7 @@ def main(argv=None):
             f.write(f"### evalkit gate (synthetic, {a.days} day(s), seed {a.seed})\n| check | expected exit | exit | result |\n|---|---|---|---|\n")
             f.write("\n".join(rows) + "\n\n")
             f.write("```\n" + checks[0][3] + "\n```\n")
+            f.write("#### incident cases (canned model answers)\n```\n" + checks[2][3] + "\n```\n")
     return 0 if ok else 1
 
 

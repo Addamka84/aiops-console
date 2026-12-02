@@ -23,7 +23,7 @@ VictoriaLogs ──► pre-filter (noise / known issues) ──► LLM (JSON sch
 - **Change control**: versioned config with rollback, proposals with diff and admin approval, three roles, hash-chained audit log.
 - **Auto AI Supervisor** (optional): a separate model reviews the state and files proposals; it never changes anything itself.
 - **Observability**: Prometheus metrics, heartbeat events, structured JSON log.
-- **evalkit**: measure noise reduction, safety, correlation and throughput on synthetic or exported data.
+- **evalkit**: measure noise reduction, safety, correlation and throughput on synthetic or exported data, and incident-analysis quality on fixed cases.
 
 Changes per version: [CHANGELOG.md](CHANGELOG.md) (also the GitHub Release notes).
 
@@ -88,7 +88,7 @@ The UI is static files (no build step, no external resources, strict CSP). API: 
 Supervisor: [docs/supervisor.md](docs/supervisor.md).
 
 ## Measure: evalkit
-Offline measurement on synthetic or exported events; standard library only, run from the repository root.
+Offline measurement on synthetic or exported events, run from the repository root (`incidents` needs the console's requirements).
 
 ```bash
 python -m evalkit synth   --out data --days 3                                    # synthetic events, topology, ground truth
@@ -97,13 +97,21 @@ python -m evalkit compare --data data --base evalkit/examples/known.good.json --
 python -m evalkit bench   --data data --known evalkit/examples/known.good.json   # classification and correlator throughput
 python -m evalkit noise-model --data data --known evalkit/examples/known.good.json
 python -m evalkit import  --source dynatrace --input export.jsonl --out data/events.jsonl [--adapter ingest.json]
+python -m evalkit incidents                                                      # incident cases, canned model answers (the CI gate)
+python -m evalkit incidents --model qwen3.5:9b --url http://ollama:11434 --runs 3 [--baseline last.json] [--json now.json]
 ```
 - `report`: noise reduction, end-to-end alert-to-incident compression, grouping and root-cause accuracy against the ground truth, and two **safety gates**:
   no `must_keep` event suppressed, every real incident surfaced. `--html` writes a one-page report ([sample](evalkit/examples/sample-report.html)).
 - `compare`: the change gate for a new rule set: which events it would newly suppress, and which rule is responsible.
 - `import`: a tool's JSONL export to the common schema, with severity normalised (field paths and severity maps in an `ingest` adapter file).
+- `incidents`: fixed incident cases ([`evalkit/incidents/`](evalkit/incidents)) run through the live pipeline, with only the log store and the model
+  call replaced. Each case freezes the log lines and the alert and states what a correct result looks like: severity range, hosts that must or must not
+  appear, skip without a model call, side issues, cause label, what the model input must contain. The canned answers carry typical model mistakes, so
+  the run checks that input assembly and every guard still work. With a real model it scores the raw answer and the result after the guards
+  (a case passes in more than half of `--runs`); `--baseline` lists the cases that got worse. A real-model run only reports (exit 0): answers vary.
 - Exit code `0` = the gates passed, `2` = a safety gate failed (usable in CI).
-- CI runs `python tools/eval_gate.py` on every push: the good rule set must pass, a deliberately broad one must be caught.
+- CI runs `python tools/eval_gate.py` on every push: the good rule set must pass, a deliberately broad one must be caught; every incident case must pass
+  after the guards, and must fail on the canned answers alone.
 
 Synthetic data shows the mechanics; the reduction numbers are not a promise for real alerts.
 

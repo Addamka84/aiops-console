@@ -1,0 +1,49 @@
+{
+  "id": "stale-resolved",
+  "synthetic": true,
+  "desc": "Daily digest: backup errors stopped six hours before the end of the window; the model still says high/ongoing.",
+  "job": {
+    "kind": "digest",
+    "window_from": "2026-11-19T12:00:00Z",
+    "window_to": "2026-11-20T12:00:00Z"
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "backup-run",
+        "PRIORITY": "3",
+        "_msg": "upload failed: connection timed out",
+        "hits": "14",
+        "first": "2026-11-20T04:10:00Z",
+        "last": "2026-11-20T05:55:00Z"
+      }
+    ]
+  },
+  "canned": {
+    "summary": "Backups are failing.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "backup-run failing on vm-app-06",
+        "severity": "high",
+        "status": "ongoing",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-06"
+        ],
+        "evidence": "backup-run: upload failed: connection timed out (x14)",
+        "likely_cause": "Offsite target unreachable",
+        "cause_quote": "upload failed: connection timed out",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "max": "low",
+    "guard_must": [
+      "no matching lines in the last 2"
+    ]
+  }
+}

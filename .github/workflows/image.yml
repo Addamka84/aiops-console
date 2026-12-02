@@ -46,7 +46,7 @@ jobs:
         name: UI syntax (node --check)
         run: node --check src/ui/app.js
       - id: evalgate
-        name: evalkit safety gates (synthetic data, no model)
+        name: evalkit gates (synthetic data; incident cases with canned model answers)
         run: python tools/eval_gate.py
       - id: audit
         name: dependency audit (pip-audit)
@@ -67,7 +67,7 @@ jobs:
             echo "| ruff E9,F | ${{ steps.ruff.outcome }} |"
             echo "| mypy (check_untyped_defs) | ${{ steps.mypy.outcome }} |"
             echo "| node --check app.js | ${{ steps.ui.outcome }} |"
-            echo "| evalkit safety gates | ${{ steps.evalgate.outcome }} |"
+            echo "| evalkit gates (noise rules, incident cases) | ${{ steps.evalgate.outcome }} |"
             echo "| pip-audit | ${{ steps.audit.outcome }} |"
             echo "| coverage run (report-only) | ${{ steps.coverage.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"

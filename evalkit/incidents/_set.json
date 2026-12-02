@@ -1,0 +1,96 @@
+{
+  "_comment": "Shared configuration of the public synthetic incident cases (fictional lab, documentation IP range 192.0.2.0/24).",
+  "known": {
+    "context": [
+      "vm-app-04 runs the Gallerix photo library and the Mediabox media server in Docker.",
+      "nas-01 is the NFS storage of vm-app-04 and vm-app-06."
+    ],
+    "noise": [
+      "\\| upsd \\| Data for UPS \\S+ is stale",
+      "\\| kernel \\| .*callbacks suppressed",
+      "\\| dockerd \\| .*cleaning up dead shim"
+    ],
+    "known_issues": [
+      {
+        "id": "nas01-smart",
+        "note": "nas-01 disk 2 has pending sectors; the replacement is ordered.",
+        "match": "nas-01 \\| smartd \\| .*[Pp]ending",
+        "match_output": "(?i)nas-01.*(smart|pending sector)"
+      }
+    ]
+  },
+  "topology": {
+    "assets": [
+      {
+        "id": "nas-01",
+        "kind": "host",
+        "ip": "192.0.2.10",
+        "role": "NFS storage"
+      },
+      {
+        "id": "esx-02",
+        "kind": "host",
+        "ip": "192.0.2.20",
+        "role": "hypervisor"
+      },
+      {
+        "id": "vm-app-04",
+        "kind": "host",
+        "ip": "192.0.2.24",
+        "runs_on": "esx-02",
+        "depends_on": [
+          {
+            "id": "nas-01",
+            "type": "storage"
+          }
+        ]
+      },
+      {
+        "id": "vm-app-06",
+        "kind": "host",
+        "ip": "192.0.2.26",
+        "runs_on": "esx-02",
+        "depends_on": [
+          {
+            "id": "nas-01",
+            "type": "storage"
+          }
+        ]
+      },
+      {
+        "id": "monitor-01",
+        "kind": "host",
+        "ip": "192.0.2.30",
+        "role": "Uptime Kuma"
+      },
+      {
+        "id": "uptime-kuma",
+        "kind": "container",
+        "runs_on": "monitor-01"
+      },
+      {
+        "id": "speaker-hall",
+        "name": "Speaker-Hall",
+        "kind": "device",
+        "ip": "192.0.2.58"
+      },
+      {
+        "id": "edge-01",
+        "kind": "host",
+        "ip": "192.0.2.1",
+        "role": "internet-facing gateway"
+      }
+    ]
+  },
+  "rules": {
+    "PhotoErrors": {
+      "kind": "count",
+      "query": "appname:gallerix error",
+      "group_by": [
+        "host"
+      ],
+      "severity": "medium",
+      "enabled": true
+    }
+  }
+}

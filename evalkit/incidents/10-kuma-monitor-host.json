@@ -1,0 +1,71 @@
+{
+  "id": "kuma-monitor-host",
+  "synthetic": true,
+  "desc": "An Uptime Kuma monitor reports a speaker down; the model files it under the monitoring host.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "KumaMonitorDown|",
+    "alert_text": "[FIRING] KumaMonitorDown x1 Uptime Kuma: Speaker-Hall DOWN",
+    "alert_labels": [
+      {
+        "alertname": "KumaMonitorDown",
+        "monitor": "Speaker-Hall"
+      }
+    ]
+  },
+  "raw": {
+    "c": [
+      {
+        "_time": "2026-11-20T10:20:00Z",
+        "appname": "kuma",
+        "_msg": "[Speaker-Hall] [🔴 Down] PING 192.0.2.58 timeout",
+        "commonLabels.severity": "",
+        "commonLabels.notify": ""
+      }
+    ],
+    "d": [
+      {
+        "host": "monitor-01",
+        "appname": "uptime-kuma",
+        "_msg": "Monitor #<N> 'Speaker-Hall': Failing: timeout",
+        "hits": "6",
+        "first": "2026-11-20T10:19:00Z",
+        "last": "2026-11-20T10:29:00Z"
+      }
+    ]
+  },
+  "canned": {
+    "summary": "A monitor is down.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "Speaker-Hall monitor down",
+        "severity": "medium",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "monitor-01"
+        ],
+        "evidence": "Monitor #12 'Speaker-Hall': Failing: timeout",
+        "likely_cause": "The speaker is offline or its Wi-Fi dropped",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "speaker-hall"
+    ],
+    "no_hosts": [
+      "monitor-01"
+    ],
+    "max": "medium",
+    "guard_must": [
+      "Uptime Kuma monitor target"
+    ]
+  }
+}

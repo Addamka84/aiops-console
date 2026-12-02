@@ -1,0 +1,82 @@
+{
+  "id": "known-issue-dropped",
+  "synthetic": true,
+  "desc": "Besides the real problem the model reports the known nas-01 SMART issue; the known-issue filter removes it from the output.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|vm-app-06",
+    "alert_text": "[FIRING] JournaldCritical x1 vm-app-06 / backup-run",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "backup-run"
+      }
+    ]
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "backup-run",
+        "PRIORITY": "3",
+        "_msg": "upload failed: connection timed out",
+        "hits": "2",
+        "first": "2026-11-20T10:05:00Z",
+        "last": "2026-11-20T10:25:00Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "vm-app-06",
+      "ident": "backup-run",
+      "msg": "upload failed: connection timed out",
+      "hits": 2,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "Backup upload failed; nas-01 also has pending sectors.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "backup-run upload to the offsite target failed",
+        "severity": "medium",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-06"
+        ],
+        "evidence": "backup-run: upload failed: connection timed out",
+        "likely_cause": "The offsite target did not answer",
+        "cause_quote": "upload failed: connection timed out",
+        "suggested_action": "Check the service log and restart it if needed."
+      },
+      {
+        "id": "",
+        "title": "nas-01 disk 2 has pending sectors",
+        "severity": "high",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "nas-01"
+        ],
+        "evidence": "smartd reports pending sectors",
+        "likely_cause": "Disk wear",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "vm-app-06"
+    ],
+    "forbid": "pending sector",
+    "issues_max": 1
+  }
+}

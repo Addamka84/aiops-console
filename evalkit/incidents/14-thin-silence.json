@@ -1,0 +1,57 @@
+{
+  "id": "thin-silence",
+  "synthetic": true,
+  "desc": "A log-silence alert (no line-level evidence) and only two kept lines in the window; the model builds a high issue from them.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldSilent|vm-app-06",
+    "alert_text": "[FIRING] JournaldSilent x1 vm-app-06",
+    "alert_labels": [
+      {
+        "alertname": "JournaldSilent",
+        "host": "vm-app-06"
+      }
+    ]
+  },
+  "raw": {
+    "a": [
+      {
+        "host": "vm-app-06",
+        "appname": "kernel",
+        "severity": "err",
+        "_msg": "blk_update_request: I/O error, dev sdb, sector <N>",
+        "hits": "2",
+        "first": "2026-11-20T10:04:00Z",
+        "last": "2026-11-20T10:06:00Z"
+      }
+    ]
+  },
+  "canned": {
+    "summary": "Disk errors on vm-app-06.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "Disk I/O errors on vm-app-06",
+        "severity": "high",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-06"
+        ],
+        "evidence": "kernel: blk_update_request: I/O error, dev sdb",
+        "likely_cause": "Failing disk",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "max": "medium",
+    "guard_must": [
+      "thin evidence"
+    ]
+  }
+}

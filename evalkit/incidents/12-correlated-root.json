@@ -1,0 +1,90 @@
+{
+  "id": "correlated-root",
+  "synthetic": true,
+  "desc": "Three alerts grouped by the topology: the hypervisor and its two VMs. The model input must carry the grouped alerts and the root-cause hypothesis; a good answer names the hypervisor.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "KumaMonitorDown|",
+    "alert_text": "[FIRING] KumaMonitorDown x1 Uptime Kuma: esx-02 DOWN",
+    "alert_labels": [
+      {
+        "alertname": "KumaMonitorDown",
+        "monitor": "esx-02"
+      }
+    ],
+    "items": [
+      {
+        "text": "[FIRING] KumaMonitorDown x1 Uptime Kuma: esx-02 DOWN",
+        "alert_labels": [
+          {
+            "alertname": "KumaMonitorDown",
+            "monitor": "esx-02"
+          }
+        ]
+      },
+      {
+        "text": "[FIRING] KumaMonitorDown x1 Uptime Kuma: vm-app-04 DOWN",
+        "alert_labels": [
+          {
+            "alertname": "KumaMonitorDown",
+            "monitor": "vm-app-04"
+          }
+        ]
+      },
+      {
+        "text": "[FIRING] KumaMonitorDown x1 Uptime Kuma: vm-app-06 DOWN",
+        "alert_labels": [
+          {
+            "alertname": "KumaMonitorDown",
+            "monitor": "vm-app-06"
+          }
+        ]
+      }
+    ],
+    "correlation": {
+      "root": "esx-02",
+      "cis": [
+        "esx-02",
+        "vm-app-04",
+        "vm-app-06"
+      ],
+      "confidence": 1.0,
+      "alternatives": [],
+      "impacted": 2
+    }
+  },
+  "canned": {
+    "summary": "esx-02 is down; its VMs are unreachable.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "Hypervisor esx-02 down, vm-app-04 and vm-app-06 unreachable",
+        "severity": "critical",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "esx-02",
+          "vm-app-04",
+          "vm-app-06"
+        ],
+        "evidence": "Kuma: esx-02 DOWN, vm-app-04 DOWN, vm-app-06 DOWN",
+        "likely_cause": "esx-02 is down; the VMs depend on it",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "esx-02"
+    ],
+    "min": "high",
+    "input_must": [
+      "Related alerts grouped into this incident \\(2 more\\)",
+      "Root-cause HYPOTHESIS computed from the topology[^\\n]*esx-02"
+    ]
+  }
+}

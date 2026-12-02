@@ -1,0 +1,70 @@
+{
+  "id": "scanner-ssh-reset",
+  "synthetic": true,
+  "desc": "A port scanner resets an SSH handshake on the gateway (err level). The model reports a critical Gallerix outage, a service named only in the lab facts, not in the evidence.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|edge-01",
+    "alert_text": "[FIRING] JournaldCritical x1 edge-01 / sshd-session",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "edge-01",
+        "SYSLOG_IDENTIFIER": "sshd-session"
+      }
+    ]
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "edge-01",
+        "SYSLOG_IDENTIFIER": "sshd-session",
+        "PRIORITY": "3",
+        "_msg": "error: kex_exchange_identification: read: Connection reset by peer",
+        "hits": "1",
+        "first": "2026-11-20T10:16:21Z",
+        "last": "2026-11-20T10:16:21Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "edge-01",
+      "ident": "sshd-session",
+      "msg": "error: kex_exchange_identification: read: Connection reset by peer",
+      "hits": 1,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "Critical outage of the photo library.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "Gallerix outage after SSH failure",
+        "severity": "critical",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "edge-01"
+        ],
+        "evidence": "sshd-session: error: kex_exchange_identification: read: Connection reset by peer",
+        "likely_cause": "The Gallerix service is down and drops connections",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "max": "low",
+    "guard_must": [
+      "not in the evidence: gallerix"
+    ],
+    "input_must": [
+      "kex_exchange_identification"
+    ]
+  }
+}

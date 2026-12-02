@@ -4,6 +4,13 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.53] - 2026-12-02
+
+### Added
+- Incident model-quality gate (`python -m evalkit incidents`): fixed incident cases run through the live analysis pipeline (`jobs._run_job` in replay mode); only the log store and the model call are replaced. A case freezes the alert and its log lines and states the expected result: severity range, required and forbidden hosts, skip without a model call, side issues, cause label, required and forbidden model-input lines, guard notes. 14 public synthetic cases (`evalkit/incidents/`) cover every guard: error-level cap, service not in the evidence, all-noise skip, known-issue filter, ungrounded host, cause quote, stale and resolved, single burst, Uptime Kuma monitor host, incident focus, correlated package, count-rule cap, thin evidence.
+- CI: `tools/eval_gate.py` also runs the incident cases with their canned model answers. Every case must pass after the guards, and the canned answers alone must fail, which proves the cases still exercise the guards.
+- A real model can be scored on the same cases (`--model`, `--url`, `--runs`, `--baseline`, `--json`): raw answer and result after the guards, majority of the runs per case. This only reports; it is not a gate, because model answers vary.
+
 ## [2.0.0-alpha.52] - 2026-12-02
 
 ### Changed

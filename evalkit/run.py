@@ -5,6 +5,7 @@
   python -m evalkit bench   --data DIR --known known.json [--sizes 100,200,400]
   python -m evalkit noise-model --data DIR --known known.json [--json out.json]   (advisory noise classifier: threshold, held-out noise cut, latency, must_keep gate)
   python -m evalkit import  --source dynatrace --input export.jsonl --out events.jsonl [--adapter ingest.json]   (tool export -> common schema, severity normalised)
+  python -m evalkit incidents [--cases DIR] [--model canned | --model NAME --url URL --runs 3] [--baseline old.json] [--json out.json]   (incident quality gate)
 A kimenet angol (munkahelyi bemutatasra is szant); a kod es a megjegyzesek magyarok. Kilepesi kod: 0 = a kapu atment, 2 = a biztonsagi kapu elbukott.
 """
 import argparse
@@ -208,6 +209,45 @@ def cmd_import(a):
     return 0
 
 
+INCIDENT_CASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "incidents")
+
+
+def cmd_incidents(a):
+    """Exit codes: canned run 0 = every case passes (by --judge), 2 = a case fails; real model 0 (report only: model answers vary, the
+    numbers go into the release notes), 1 = no case could run (endpoint error) or bad case files."""
+    from . import incidents as inc
+    try:
+        cases, defaults = inc.load_cases(a.cases)
+    except (OSError, ValueError) as e:
+        print(f"cannot load the cases: {e}")
+        return 1
+    if a.only:
+        cases = [c for c in cases if c["id"] == a.only]
+        if not cases:
+            print(f"no case with id {a.only}")
+            return 1
+    canned = a.model == inc.CANNED
+    if not canned and not a.url:
+        print("a real model needs --url")
+        return 1
+    report = inc.run_all(cases, defaults, a.model, a.url, a.runs)
+    regressed = None
+    if a.baseline:
+        with open(a.baseline, encoding="utf-8") as f:
+            regressed = inc.regressions(report, json.load(f))
+        report["regressions"] = regressed
+    print(inc.format_report(report, regressed))
+    if a.json:
+        with open(a.json, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+    if report["n"] and all(c["error"] for c in report["cases"]):
+        return 1
+    if canned:
+        key = "ok_final" if a.judge == "final" else "ok_raw"
+        return 0 if all(c[key] for c in report["cases"]) else 2
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="evalkit")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -249,8 +289,18 @@ def main(argv=None):
     i.add_argument("--input", required=True, help="JSONL export of the tool")
     i.add_argument("--out", required=True)
     i.add_argument("--adapter", help="ingest document (JSON): severity map and field paths per tool")
+    t = sub.add_parser("incidents", help="incident model-quality gate: fixed cases through the live pipeline")
+    t.add_argument("--cases", default=INCIDENT_CASES, help="case directory or one case file (default: the public synthetic set)")
+    t.add_argument("--model", default="canned", help="'canned' (each case's recorded answer, deterministic; the CI gate) or a model name")
+    t.add_argument("--url", help="model endpoint (Ollama or OpenAI-compatible, by LLM_API) for a real model")
+    t.add_argument("--runs", type=int, default=1, help="runs per case; a case passes in more than half of them (real models vary)")
+    t.add_argument("--only", help="run only this case id")
+    t.add_argument("--judge", choices=("final", "raw"), default="final",
+                   help="which verdict sets the exit code of a canned run: after the guards (default) or the raw model answer")
+    t.add_argument("--baseline", help="an earlier --json report: list the cases that passed there and fail now")
+    t.add_argument("--json", help="write the report to this file")
     a = ap.parse_args(argv)
-    return {"synth": cmd_synth, "report": cmd_report, "compare": cmd_compare, "bench": cmd_bench, "noise-model": cmd_noise_model, "import": cmd_import}[a.cmd](a)
+    return {"synth": cmd_synth, "incidents": cmd_incidents, "report": cmd_report, "compare": cmd_compare, "bench": cmd_bench, "noise-model": cmd_noise_model, "import": cmd_import}[a.cmd](a)
 
 
 if __name__ == "__main__":

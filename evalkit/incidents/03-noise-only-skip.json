@@ -1,0 +1,51 @@
+{
+  "id": "noise-only-skip",
+  "synthetic": true,
+  "desc": "The only line behind the alert matches a noise rule: the incident is skipped without calling the model.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|nas-01",
+    "alert_text": "[FIRING] JournaldCritical x1 nas-01 / upsd",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "nas-01",
+        "SYSLOG_IDENTIFIER": "upsd"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "nas-01",
+      "ident": "upsd",
+      "msg": "Data for UPS [ups0] is stale",
+      "hits": 3,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "UPS failure.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "UPS data stale on nas-01",
+        "severity": "critical",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "nas-01"
+        ],
+        "evidence": "Data for UPS is stale",
+        "likely_cause": "The UPS is broken",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "skipped": true
+  }
+}

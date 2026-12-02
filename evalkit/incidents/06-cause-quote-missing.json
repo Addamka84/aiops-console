@@ -1,0 +1,66 @@
+{
+  "id": "cause-quote-missing",
+  "synthetic": true,
+  "desc": "The model quotes a 'cause' line that is not in the logs; the quote is removed and the cause is labelled inferred.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|vm-app-06",
+    "alert_text": "[FIRING] JournaldCritical x1 vm-app-06 / logrotate",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "logrotate"
+      }
+    ]
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "logrotate",
+        "PRIORITY": "3",
+        "_msg": "error: failed to rename /var/log/app.log: Permission denied",
+        "hits": "1",
+        "first": "2026-11-20T10:00:05Z",
+        "last": "2026-11-20T10:00:05Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "vm-app-06",
+      "ident": "logrotate",
+      "msg": "error: failed to rename /var/log/app.log: Permission denied",
+      "hits": 1,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "logrotate failed.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "logrotate failed on vm-app-06",
+        "severity": "medium",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-06"
+        ],
+        "evidence": "logrotate: error: failed to rename /var/log/app.log",
+        "likely_cause": "The disk is full",
+        "cause_quote": "No space left on device",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "cause_basis_in": [
+      "inferred"
+    ]
+  }
+}

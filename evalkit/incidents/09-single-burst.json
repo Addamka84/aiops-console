@@ -1,0 +1,49 @@
+{
+  "id": "single-burst",
+  "synthetic": true,
+  "desc": "Daily digest: a single 20-second burst of critical lines, two hours before the end; the model says high.",
+  "job": {
+    "kind": "digest",
+    "window_from": "2026-11-19T12:00:00Z",
+    "window_to": "2026-11-20T12:00:00Z"
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "bluetoothd",
+        "PRIORITY": "2",
+        "_msg": "Failed to register profile: UUID already registered",
+        "hits": "2",
+        "first": "2026-11-20T10:59:40Z",
+        "last": "2026-11-20T11:00:00Z"
+      }
+    ]
+  },
+  "canned": {
+    "summary": "Bluetooth stack errors.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "bluetoothd registration errors on vm-app-06",
+        "severity": "high",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-06"
+        ],
+        "evidence": "bluetoothd: Failed to register profile: UUID already registered (x2)",
+        "likely_cause": "Duplicate profile registration",
+        "cause_quote": "",
+        "suggested_action": "Check the service log and restart it if needed."
+      }
+    ]
+  },
+  "expect": {
+    "max": "low",
+    "guard_must": [
+      "single short burst"
+    ]
+  }
+}
