@@ -4,6 +4,7 @@ visszajatszas (job_meta, job_from_head), az esemenyek (to_events). A tesztek itt
 import datetime as dt
 import json
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import core
@@ -53,6 +54,10 @@ class ReplayError(Exception):
     """Visszajatszas kozbeni hiba (nincs vegpont, a tar vagy a modell hibaja): a konzol a futas hibajakent mutatja."""
 
 
+# A hatterszal allapotmentese (aiops.service_loop allitja be): az eles munka a VictoriaLogs-iras utan, az ertesites elott hivja (P2/9).
+CHECKPOINT: Callable[[], None] | None = None
+
+
 @overload
 def run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_run: bool = ..., model: str | None = ...,
             *, replay: Literal[True]) -> dict[str, Any]: ...
@@ -70,6 +75,13 @@ def run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_run
     a visszajatszas (replay) nem kerul a metrikakba."""
     if replay:
         return _run_job(job, known, pool, dry_run, model, replay)
+    if job.get("stage") == "written":       # ujraindulas utan: az eredmeny mar a tarban, csak az ertesites van hatra (P2/9)
+        if job.get("notification") and not dry_run:
+            send_notification(job["notification"])
+        log(f"{job.get('kind')} resumed after a restart: the result was already stored, only the notification was left", event="job.resumed",
+            kind=job.get("kind"), alert_key=job.get("key") or None, notified=bool(job.get("notification")))
+        metrics.JOBS.inc(kind=job.get("kind", ""), outcome="resumed")
+        return "done"
     outcome: Any
     kind, outcome, t0 = job.get("kind", ""), "error", time.monotonic()
     try:
@@ -228,8 +240,14 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
         except OSError as e:
             log(f"VictoriaLogs write failed: {e}", key="vl_insert", event="vl.insert.failed", level="error", error=type(e).__name__)
             return "retry"
-    if not dry_run and should_notify(result):
-        send_notification(build_notification(result))  # az ertesites hibaja soha nem rontja el a munkat
+        # Ellenorzopont (P2/9): az eredmeny mar a tarban van. Ha innen a folyamat leall, ujrainduleskor csak az ertesites fut le
+        # (nincs ujabb modellhivas, nincs dupla incidens); az ertesites legfeljebb megismetlodik (legalabb egyszer kezbesites).
+        job["stage"] = "written"
+        job["notification"] = build_notification(result) if should_notify(result) else None
+        if CHECKPOINT is not None:
+            CHECKPOINT()
+    if not dry_run and job.get("notification"):
+        send_notification(job["notification"])  # az ertesites hibaja soha nem rontja el a munkat
     STATUS["last_" + job["kind"]] = result
     log(f"{job['kind']} done ({secs}s, {len(issues)} issue(s), {len(dropped)} known dropped, endpoint {ep['url']})", event="job.done",
         kind=job["kind"], duration_ms=int(secs * 1000), issues=len(issues), known_dropped=len(dropped), endpoint=ep["url"],

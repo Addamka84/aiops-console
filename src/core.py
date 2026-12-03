@@ -37,6 +37,7 @@ CFG: dict[str, Any] = {
     "MAX_INCIDENTS_PER_HOUR": _env_int("MAX_INCIDENTS_PER_HOUR", 6),
     "DIGEST_JOB_TTL_S": _env_int("DIGEST_JOB_TTL_S", 12 * 3600),
     "INCIDENT_JOB_TTL_S": _env_int("INCIDENT_JOB_TTL_S", 2 * 3600),
+    "JOB_MAX_ERRORS": _env_int("JOB_MAX_ERRORS", 5),   # ennyi kivetel utan a munka a hibas munkak listajaba kerul (P2/9)
     "LOOP_S": _env_int("LOOP_S", 20),
     "STATE_FILE": os.environ.get("STATE_FILE", "/data/state.json"),
     "KNOWN_FILE": os.environ.get("KNOWN_FILE", "/app/known.json"),

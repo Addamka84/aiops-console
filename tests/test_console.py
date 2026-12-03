@@ -637,6 +637,22 @@ class ApiTests(IsolatedTestCase):
         self.assertEqual(self.c.post("/api/v1/jobs/notify-test", headers=self.A).status_code, 200)
         self.assertEqual(aiops.COMMANDS.get_nowait(), {"cmd": "notify-test"})
 
+    def test_failed_job_retry_and_drop(self):
+        """P2/9: hibas munka ujra / torol csak adminnak, csak letezo hibas munkara; a parancsot a hatterszal hajtja vegre, auditalva."""
+        aiops.STATUS["failed"] = [{"id": "0123456789ab", "kind": "incident"}]
+        url = "/api/v1/jobs/failed/0123456789ab"
+        self.assertEqual(self.c.post(url + "/retry", headers=self.R).status_code, 403)
+        self.assertEqual(self.c.delete(url, headers=self.R).status_code, 403)
+        self.assertEqual(self.c.post("/api/v1/jobs/failed/ffffffffffff/retry", headers=self.A).status_code, 404)
+        self.assertEqual(self.c.delete("/api/v1/jobs/failed/..%2Fx", headers=self.A).status_code, 404)
+        self.assertEqual(self.c.post(url + "/retry", headers=self.A).json(), {"queued": True, "id": "0123456789ab"})
+        self.assertEqual(aiops.COMMANDS.get_nowait(), {"cmd": "job-retry", "id": "0123456789ab"})
+        self.assertEqual(self.c.delete(url, headers=self.A).status_code, 200)
+        self.assertEqual(aiops.COMMANDS.get_nowait(), {"cmd": "job-drop", "id": "0123456789ab"})
+        actions = [a["action"] for a in self.c.get("/api/v1/audit", headers=self.A).json()]
+        self.assertIn("job.retry", actions)
+        self.assertIn("job.drop", actions)
+
     def test_status_content(self):
         s = self.c.get("/api/v1/status", headers=self.R).json()
         for k in ("started", "pending", "endpoints", "config", "settings", "notify_configured", "next_digest_utc"):

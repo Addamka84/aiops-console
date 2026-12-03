@@ -33,6 +33,7 @@ from collections.abc import Callable
 from typing import Any
 
 import core
+import jobqueue
 import jobs
 import lifecycle
 import metrics
@@ -46,7 +47,7 @@ from notify import notify_test
 from redact import redact
 
 
-__version__ = "2.0.0-alpha.54"
+__version__ = "2.0.0-alpha.55"
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS: queue.Queue = queue.Queue()
@@ -73,10 +74,25 @@ State = dict[str, Any]     # a hatterszal allapota (STATE_FILE): pending, alert_
 
 
 def load_state() -> State:
+    """A hatterszal allapota a STATE_FILE-bol. Hianyzo fajl: ures allapot. Olvashatatlan fajl: error-naplo, a fajl felreteve
+    (STATE_FILE.bad-<ido>, vizsgalathoz), ures allapot (P2/9: a sor elvesztese nem lehet csendes)."""
+    path = CFG["STATE_FILE"]
+    s: Any = {}
     try:
-        with open(CFG["STATE_FILE"], encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             s = json.load(f)
-    except (OSError, ValueError):
+        if not isinstance(s, dict) or not isinstance(s.get("pending", []), list):
+            raise ValueError("not a state object")
+    except FileNotFoundError:
+        s = {}
+    except (OSError, ValueError) as e:
+        bad = f"{path}.bad-{utcnow().strftime('%Y%m%dT%H%M%SZ')}"
+        try:
+            os.replace(path, bad)
+        except OSError:
+            bad = "(could not be moved aside)"
+        log(f"the state file is unreadable, starting with an empty queue: {type(e).__name__}: {e}; the file was moved to {bad}",
+            event="state.load.failed", level="error", error=type(e).__name__)
         s = {}
     s.setdefault("pending", [])
     s.setdefault("last_digest_date", "")
@@ -86,16 +102,33 @@ def load_state() -> State:
     s.setdefault("incident_times", [])
     s.setdefault("alert_items", [])
     s.setdefault("alert_history", {})
+    jobqueue.normalize(s)
     return s
 
 
 def save_state(s: State) -> None:
+    """Atomikus mentes: ideiglenes fajl, fsync, csere, a konyvtar fsync-je (aramszunet utan se maradjon ures vagy fel fajl)."""
     try:
-        tmp = CFG["STATE_FILE"] + ".tmp"
-        os.makedirs(os.path.dirname(CFG["STATE_FILE"]) or ".", exist_ok=True)
+        path = CFG["STATE_FILE"]
+        tmp = path + ".tmp"
+        d = os.path.dirname(path) or "."
+        os.makedirs(d, exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(s, f)
-        os.replace(tmp, CFG["STATE_FILE"])
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        try:
+            fd = os.open(d, os.O_RDONLY)
+        except OSError:
+            fd = -1             # Windows: konyvtar nem nyithato meg igy (csak a fejlesztoi gepen)
+        if fd >= 0:
+            try:
+                os.fsync(fd)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
     except OSError as e:
         log(f"saving the state failed: {e}", key="state_save", event="state.save.failed", level="error", error=type(e).__name__)
 
@@ -107,7 +140,7 @@ def schedule_digest(state: State, now: dt.datetime) -> None:
     if due and state["last_digest_date"] != today:
         state["last_digest_date"] = today
         state["pending"].append({
-            "kind": "digest", "created": time.time(), "attempts": 0,
+            "kind": "digest", "id": jobqueue.new_id(), "created": time.time(), "attempts": 0,
             "window_from": iso(now - dt.timedelta(hours=CFG["DIGEST_HOURS"])), "window_to": iso(now),
         })
         log(f"daily digest scheduled ({today})", event="digest.scheduled", day=str(today))
@@ -224,7 +257,7 @@ def _make_incident_job(state: State, now: dt.datetime, items: list[dict[str, Any
     windows = [it["detector"]["window_min"] for it in items if it.get("detector")]
     lookback = max([CFG["INCIDENT_LOOKBACK_MIN"]] + windows)
     labels = [lab for it in items for lab in it["alert_labels"]][:4]
-    job = {"kind": "incident", "created": time.time(), "attempts": 0, "key": first["key"], "alert_text": text, "alert_labels": labels,
+    job = {"kind": "incident", "id": jobqueue.new_id(), "created": time.time(), "attempts": 0, "key": first["key"], "alert_text": text, "alert_labels": labels,
            "items": [{"text": it["text"], "alert_labels": it["alert_labels"], "detector": it["detector"]} for it in items][:12],
            "correlation": corr,
            "window_from": iso(now - dt.timedelta(minutes=lookback)), "window_to": iso(now)}
@@ -366,7 +399,7 @@ def send_heartbeat(pool: Any, state: State) -> None:
         vlogs.vl_insert([{
             "_time": iso(utcnow()), "pipeline": "ai", "kind": "heartbeat",
             "_msg": f"[aiops heartbeat] llm_up={str(up).lower()} pending={len(state['pending'])}",
-            "llm_up": "true" if up else "false", "pending": str(len(state["pending"])), "version": __version__,
+            "llm_up": "true" if up else "false", "pending": str(len(state["pending"])), "failed": str(len(state.get("failed") or [])), "version": __version__,
         }])
     except Exception as e:
         log(f"writing the heartbeat failed: {type(e).__name__}: {e}", key="heartbeat", event="heartbeat.failed", level="error", error=type(e).__name__)
@@ -382,12 +415,37 @@ def handle_commands(state: State) -> None:
         now = utcnow()
         if cmd.get("cmd") == "digest":
             hours = max(1, min(168, int(cmd.get("hours") or CFG["DIGEST_HOURS"])))
-            state["pending"].append({"kind": "digest", "created": time.time(), "attempts": 0, "manual": True,
+            state["pending"].append({"kind": "digest", "id": jobqueue.new_id(), "created": time.time(), "attempts": 0, "manual": True,
                                      "window_from": iso(now - dt.timedelta(hours=hours)), "window_to": iso(now)})
             log(f"manual digest scheduled ({hours} h)", event="digest.scheduled", hours=hours, manual=True)
         elif cmd.get("cmd") == "notify-test":
             ok = notify_test()
             STATUS["last_command"] = {"cmd": "notify-test", "ok": ok, "at": iso(now)}
+        elif cmd.get("cmd") in ("job-retry", "job-drop"):
+            jid = str(cmd.get("id") or "")
+            ok = jobqueue.retry_failed(state, jid) if cmd["cmd"] == "job-retry" else jobqueue.drop_failed(state, jid)
+            STATUS["last_command"] = {"cmd": cmd["cmd"], "id": jid, "ok": ok, "at": iso(now)}
+            log(f"failed job {'requeued' if cmd['cmd'] == 'job-retry' else 'dropped'}: {jid}" if ok else f"{cmd['cmd']}: no failed job {jid}",
+                event="job." + ("requeued" if cmd["cmd"] == "job-retry" else "dropped"), job_id=jid, ok=ok)
+
+
+def run_next(state: State, known: Any, pool: Any) -> str | None:
+    """A sor kovetkezo munkaja (jobqueue.pick: eloszor incidens, a kesleltetett munkak kimaradnak). A munka kivetele nem allitja meg
+    a sort: hibaszamlalo, kesleltetett ujraproba, JOB_MAX_ERRORS utan a hibas munkak listaja (P2/9). -> az eredmeny vagy None."""
+    job = jobqueue.pick(state)
+    if job is None:
+        return None
+    jobqueue.mark_started(job)
+    try:
+        res = jobs.run_job(job, known, pool)
+    except Exception as e:  # noqa: BLE001 - egy hibas munka ne allitsa meg a sort
+        jobqueue.on_error(state, job, e)
+        return "error"
+    if res == "done":
+        jobqueue.remove(state, job)
+    else:
+        job["attempts"] = int(job.get("attempts") or 0) + 1
+    return res
 
 
 def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
@@ -397,6 +455,12 @@ def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
     global POOL
     pool, pool_key = None, None
     state = load_state()
+    jobs.CHECKPOINT = lambda: save_state(state)     # a munka a VictoriaLogs-iras utan, az ertesites elott menti az allapotot (P2/9)
+    STATUS["pending"] = len(state["pending"])
+    STATUS.update(jobqueue.snapshot(state))
+    if state["pending"] or state["failed"]:
+        log(f"state loaded: {len(state['pending'])} queued job(s), {len(state['failed'])} failed", event="state.loaded",
+            pending=len(state["pending"]), failed=len(state["failed"]))
     lifecycle.start(endpoint_check_loop, "endpoint-check")
     if store is not None:
         import novelty  # kesve: a novelty az aiops-ot importalja
@@ -430,14 +494,10 @@ def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
             expire_jobs(state)
             flush_audit(store)
             if state["pending"]:
-                job = state["pending"][0]
                 assert pool is not None     # a fenti 'key != pool_key' ag az elso korben mindig beallitja
-                res = jobs.run_job(job, known, pool)
-                if res == "done":
-                    state["pending"].pop(0)
-                else:
-                    job["attempts"] += 1
+                run_next(state, known, pool)
             STATUS["pending"] = len(state["pending"])
+            STATUS.update(jobqueue.snapshot(state))
             if pool is not None:
                 STATUS["endpoints"] = pool.status()
             save_state(state)

@@ -538,6 +538,29 @@ function runsTable(runs) {
     h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Kind', 'Lines in window', 'Checked', 'Removed', 'To model', 'Issues', 'Took'].map((x, i) => h('th', { class: i > 1 ? 'num' : '' }, x)))),
       h('tbody', {}, runs.map(row))));
 }
+// Job queue (P2/9): waiting jobs in run order, and jobs moved aside after repeated unexpected errors (admin: retry / drop).
+const fmtSecs = (n) => n < 120 ? n + ' s' : n < 7200 ? Math.round(n / 60) + ' min' : Math.round(n / 360) / 10 + ' h';
+function queuePanel(s, reload) {
+  const q = s.queue || [], f = s.failed || [];
+  if (!q.length && !f.length) return null;
+  const jobAct = (fn, msg) => async (ev) => { ev.target.disabled = true; try { await fn(); toast(msg); setTimeout(() => reload().catch(() => {}), 1500); } catch (e) { toast(e.message, true); ev.target.disabled = false; } };
+  const what = (j) => j.kind + (j.manual ? ' (manual)' : '') + (j.key ? ' · ' + j.key : '');
+  const qRow = (j) => h('tr', {},
+    h('td', {}, what(j)), h('td', { class: 'num' }, fmtSecs(j.age_s)), h('td', { class: 'num' }, String(j.attempts)),
+    h('td', { class: 'small' }, j.stage === 'written' ? 'stored, notification pending' : j.retry_in_s ? 'retry in ' + fmtSecs(j.retry_in_s) : 'waiting'),
+    h('td', { class: 'small err' }, j.errors ? j.errors + ' error(s): ' + j.last_error : ''));
+  const fRow = (j) => h('tr', {},
+    h('td', {}, what(j)), h('td', { class: 'small nowrap' }, fmtTime(j.failed_at)), h('td', { class: 'small err' }, j.errors + ' error(s): ' + j.last_error),
+    h('td', { class: 'nowrap' }, isAdmin() ? [
+      h('button', { class: 'btn', onclick: jobAct(() => api('POST', '/api/v1/jobs/failed/' + j.id + '/retry'), 'Job queued again') }, 'Retry'), ' ',
+      h('button', { class: 'btn', onclick: (ev) => confirm('Drop this failed ' + j.kind + ' job? It will not run.') && jobAct(() => api('DELETE', '/api/v1/jobs/failed/' + j.id), 'Job dropped')(ev) }, 'Drop')] : ''));
+  return h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Job queue'),
+    q.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Job', 'Waiting', 'Tries', 'State', 'Errors'].map((x, i) => h('th', { class: i === 1 || i === 2 ? 'num' : '' }, x)))),
+      h('tbody', {}, q.map(qRow))) : h('p', { class: 'muted small' }, 'No job waiting.'),
+    f.length ? [h('h4', {}, 'Failed jobs (' + f.length + ')'),
+      h('p', { class: 'muted small' }, 'Moved aside after repeated unexpected errors so the rest of the queue could run. The error is also in the service log.'),
+      h('table', {}, h('thead', {}, h('tr', {}, ['Job', 'Failed', 'Last error', ''].map((x) => h('th', {}, x)))), h('tbody', {}, f.map(fRow)))] : null);
+}
 function volumePanel() {
   const st = S.stats;
   const sel = (key, opts) => h('select', { onchange: async (e) => { st[key] = key === 'hours' ? Number(e.target.value) : e.target.value; await loadStats(true); pageStatus().catch(() => {}); } },
@@ -662,7 +685,7 @@ async function pageStatus() {
       h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Service'),
         h('dl', { class: 'kv' },
           h('dt', {}, 'Started'), h('dd', {}, fmtTime(s.started)),
-          h('dt', {}, 'Queue'), h('dd', {}, s.pending + ' job(s) waiting'),
+          h('dt', {}, 'Queue'), h('dd', {}, s.pending + ' job(s) waiting' + ((s.failed || []).length ? ', ' + s.failed.length + ' failed' : '')),
           h('dt', {}, 'Next digest'), h('dd', {}, fmtTime(s.next_digest_utc)),
           h('dt', {}, 'Notifications'), h('dd', {}, s.notify_configured ? 'configured' : 'not configured (HA_WEBHOOK_URL)'),
           h('dt', {}, 'Last notification'), h('dd', {}, s.last_notify ? (s.last_notify.ok ? 'ok' : 'FAILED') + ' · ' + s.last_notify.kind + ' · ' + fmtTime(s.last_notify.at) : '-'),
@@ -674,6 +697,7 @@ async function pageStatus() {
           : h('p', { class: 'muted small' }, 'Operator or admin token required.'),
         isAdmin() ? h('div', { class: 'row', style: 'margin-top:8px' },
           h('button', { class: 'btn', disabled: !s.notify_configured, onclick: act(async () => { await api('POST', '/api/v1/jobs/notify-test'); toast('Test notification queued'); }) }, 'Send test notification')) : null)),
+    queuePanel(s, pageStatus),
     noveltyPanel(),
     reviewCard(S.stats.runs ? S.stats.runs.find((r) => r.kind === 'digest' && r.stats && r.stats.window_lines !== undefined) || null : null),
     volumePanel(),

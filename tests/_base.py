@@ -31,6 +31,7 @@ os.environ.setdefault("OLLAMA_URLS", REFUSED)
 WATCHED = {
     "core": ("CFG", "TOPOLOGY", "RULES", "DIGEST_EXTRAS", "STATUS"),
     "aiops": ("POOL", "_CHECK", "AUDIT_OUT", "_AUDIT_ANCHOR"),
+    "jobs": ("CHECKPOINT",),
     "metrics": ("SCHEMA",),
     "maintenance": ("_ACTIVE",),
     "novelty": ("STATE",),

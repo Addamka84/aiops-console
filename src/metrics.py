@@ -259,10 +259,13 @@ def collect_runtime() -> list[Family]:
 # ---------------------------------------------------------------- katalogus
 KINDS = ("digest", "incident")
 JOBS = Counter("aiops_jobs_total", "Analysis job attempts by result: done, retry (no endpoint / failure), skipped (all lines suppressed), "
-               "expired (dropped after its TTL), error (unexpected exception).",
-               ("kind", "outcome"), {"kind": KINDS, "outcome": ("done", "retry", "skipped", "expired", "error")})
+               "expired (dropped after its TTL), error (unexpected exception), failed (moved to the failed list after JOB_MAX_ERRORS errors), "
+               "resumed (finished after a restart: only the notification was left).",
+               ("kind", "outcome"), {"kind": KINDS, "outcome": ("done", "retry", "skipped", "expired", "error", "failed", "resumed")})
 JOB_DURATION = Histogram("aiops_job_duration_seconds", "Wall time of one analysis job attempt (collect, model call, guards, write).",
                          ("kind",), {"kind": KINDS})
+JOB_WAIT = Histogram("aiops_job_wait_seconds", "Time an analysis job waited in the queue before its first start (P2/9).", ("kind",), {"kind": KINDS},
+                     buckets=(1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 21600, 43200))
 LLM_REQUESTS = Counter("aiops_llm_requests_total", "Model calls by model and outcome.", ("model", "outcome"),
                        {"outcome": ("ok", "error")}, max_series=20)
 LLM_DURATION = Histogram("aiops_llm_request_duration_seconds", "Duration of one model call.", ("model",), max_series=10)

@@ -30,6 +30,7 @@ SPEC: dict[str, dict[str, Any]] = {
     "MAX_INCIDENTS_PER_HOUR": {"type": "int", "min": 0, "max": 60, "desc": "Incident triage cap per hour."},
     "DIGEST_JOB_TTL_S": {"type": "int", "min": 600, "max": 172800, "desc": "A queued digest is dropped after this long (s)."},
     "INCIDENT_JOB_TTL_S": {"type": "int", "min": 300, "max": 86400, "desc": "A queued incident is dropped after this long (s)."},
+    "JOB_MAX_ERRORS": {"type": "int", "min": 1, "max": 20, "desc": "A job that fails with an unexpected error this many times is moved to the failed list (Status page: retry or drop). Retries wait 1, 2, 4 ... minutes, and the rest of the queue runs meanwhile. No reachable model endpoint is not an error."},
     "NOTIFY_MIN_SEVERITY": {"type": "choice", "choices": core.SEVERITIES, "desc": "Incident notifications start from this severity."},
     "NOTIFY_DIGEST": {"type": "choice", "choices": CHOICES_NOTIFY_DIGEST, "desc": "Daily digest notification: always | issues (only if there are issues) | off."},
     "NOTIFY_TIMEOUT": {"type": "int", "min": 1, "max": 30, "desc": "Per-attempt notification timeout (s)."},

@@ -53,6 +53,7 @@ it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot
 | `GET /rules/sync` (read), `POST /rules/sync` (admin) | state of the release to vmalert (last attempt, released revision, the live vmalert view of the managed groups); re-apply now (409 when sync is off) |
 | `GET /config/detectors` (read) | read-only: the old detector engine was removed, its revisions stay readable; a save or proposal is refused |
 | `POST /jobs/digest` (operator) / `POST /jobs/notify-test` (admin) | run a digest now / send a test notification |
+| `POST /jobs/failed/{id}/retry` / `DELETE /jobs/failed/{id}` (admin) | queue a failed job again (error count and TTL restart) / drop it; the ids are in `/status` → `failed` |
 | `GET /supervisor` (read), `GET /supervisor/runs?limit=20` (read), `POST /supervisor/run` (admin) | Auto AI Supervisor: state (mode, model, token budget, next run; never the key), run reports, run now (409 when off). See [supervisor.md](supervisor.md) |
 | `GET /audit` (admin) | who changed what |
 | `GET /audit/verify?days=7` (admin) | checks the audit hash chain, and that the hourly chain anchors written to VictoriaLogs are still in the local audit (a missing anchor means rows were removed or rewritten) |

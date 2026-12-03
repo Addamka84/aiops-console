@@ -4,6 +4,20 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.55] - 2026-12-03
+
+### Fixed
+- A job that raised an unexpected error (for example the correlation `KeyError` fixed in alpha.54) stayed at the head of the queue and failed again every loop until its TTL (incident 2 h, digest 12 h); no other incident ran meanwhile. Now the error is counted on the job, the job waits 1, 2, 4 ... minutes before the next try, and the rest of the queue runs. After `JOB_MAX_ERRORS` errors (setting, default 5) the job moves to the failed list (the last 20 are kept): a warning in the service log, `aiops_jobs_total{outcome="failed"}` and a `kind:job_failed` event in VictoriaLogs. No reachable model endpoint is still not an error (the TTL applies).
+- An unreadable state file (`STATE_FILE`) no longer silently empties the queue: the service logs an error, moves the file aside (`state.json.bad-<time>`) and starts with an empty queue. The state file is written with fsync (file and folder).
+- A restart between storing a result and sending its notification no longer analyses the job again (a second model call, a duplicate incident and a second notification). The state is saved right after the result is stored; after a restart only the notification is sent (`aiops_jobs_total{outcome="resumed"}`). The notification may be repeated in that case, but it is not lost.
+
+### Changed
+- Incidents run before digests: a digest that takes minutes no longer delays an incident queued behind it.
+
+### Added
+- Status page: the job queue in run order (age, tries, delay, errors) and the failed jobs; an admin can queue a failed job again or drop it (`POST /api/v1/jobs/failed/{id}/retry`, `DELETE /api/v1/jobs/failed/{id}`, audited). `/api/v1/status` has `queue` and `failed`; the heartbeat event carries `failed`.
+- Metric `aiops_job_wait_seconds`: time a job waited in the queue before its first start.
+
 ## [2.0.0-alpha.54] - 2026-12-02
 
 Lab run of the incident gate (qwen3.5:9b, 3 runs per case, public cases): raw answer 8/14, after the guards 14/14 (before the guard fix below: 10/14).

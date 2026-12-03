@@ -536,6 +536,43 @@ class NotifyTests(IsolatedTestCase):
         self.assertLess(p["message"].index("NFS down"), p["message"].index("Disk almost full"))  # sulyossag szerint rendezve
         self.assertLessEqual(len(p["message"]), 700)
 
+    def test_checkpoint_after_store_write_resumes_with_notification_only(self):
+        """P2/9: a VictoriaLogs-iras utan, az ertesites elott mentett allapotbol (osszeomlas) ujrainditva nincs ujabb modellhivas es
+        nincs dupla incidens a tarban; csak az ertesites fut le meg egyszer (legalabb egyszer kezbesites)."""
+        got, inserts, calls, saved = [], [], [], []
+        ha, ha_url = start(self._fake_ha(got))
+        content = {"summary": "s", "all_clear": False, "issues": [{"id": "1", "title": "NFS down", "severity": "high", "status": "ongoing",
+                   "known_issue": False, "hosts": ["homesrv"], "evidence": "e", "likely_cause": "c", "suggested_action": "a"}]}
+        vl, vl_url = start(make_vl(self.rows, inserts))
+        ol, ol_url = start(make_ollama(chat_content=content, calls=calls))
+        job = {"kind": "digest", "window_from": "2026-11-12T00:00:00Z", "window_to": "2026-11-13T00:00:00Z"}
+        jobs.CHECKPOINT = lambda: saved.append((json.loads(json.dumps(job)), len(got)))
+        try:
+            core.CFG["VL_URL"] = vl_url
+            core.CFG["HA_WEBHOOK_URL"] = ha_url
+            pool = llm.EndpointPool([ol_url], "qwen3.5:9b")
+            self.assertEqual(jobs.run_job(job, self.known, pool), "done")
+            self.assertEqual(len(saved), 1)
+            snap, notified_before = saved[0]
+            self.assertEqual(notified_before, 0)               # a mentes az ertesites ELOTT tortent
+            self.assertEqual(snap["stage"], "written")
+            self.assertEqual(snap["notification"]["kind"], "digest")
+            n_inserts, n_calls = len(inserts), len([c for c in calls if c[0] == "POST"])
+            self.assertEqual(jobs.run_job(snap, self.known, pool), "done")     # "ujraindulas" a mentett allapotbol
+        finally:
+            vl.shutdown()
+            ol.shutdown()
+            ha.shutdown()
+        self.assertEqual(len(inserts), n_inserts)               # nincs uj bejegyzes a tarban
+        self.assertEqual(len([c for c in calls if c[0] == "POST"]), n_calls)   # nincs uj modellhivas
+        self.assertEqual(len(got), 2)                           # az ertesites megismetlodik (nem vesz el)
+
+    def test_checkpoint_without_notification(self):
+        """Ertesites nelkuli eredmeny: a 'written' munka ujrainditaskor csendben kesz."""
+        job = {"kind": "digest", "stage": "written", "notification": None}
+        core.CFG["HA_WEBHOOK_URL"] = "http://127.0.0.1:9/never"
+        self.assertEqual(jobs.run_job(job, self.known, None), "done")
+
     def test_digest_all_clear_still_sent_when_always(self):
         got = []
         ha, url = start(self._fake_ha(got))

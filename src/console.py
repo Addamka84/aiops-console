@@ -1099,6 +1099,28 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None) -> Fas
         store.audit(who.name, "job.notify-test", "")
         return {"queued": True}
 
+    def _failed_job(jid: str) -> None:
+        if not re.fullmatch(r"[0-9a-f]{12}", jid) or not any(j.get("id") == jid for j in aiops.STATUS.get("failed") or []):
+            raise HTTPException(404, "no such failed job")
+
+    @app.post("/api/v1/jobs/failed/{jid}/retry")
+    def job_failed_retry(jid: str, who: Actor = Depends(admin)):
+        """Hibas munka vissza a sorba (P2/9): a hibaszamlalo es a TTL ujraindul. A hatterszal a kovetkezo korben hajtja vegre."""
+        _failed_job(jid)
+        aiops.COMMANDS.put({"cmd": "job-retry", "id": jid})
+        aiops.WAKE.set()
+        store.audit(who.name, "job.retry", jid)
+        return {"queued": True, "id": jid}
+
+    @app.delete("/api/v1/jobs/failed/{jid}")
+    def job_failed_drop(jid: str, who: Actor = Depends(admin)):
+        """Hibas munka torlese a listabol (P2/9)."""
+        _failed_job(jid)
+        aiops.COMMANDS.put({"cmd": "job-drop", "id": jid})
+        aiops.WAKE.set()
+        store.audit(who.name, "job.drop", jid)
+        return {"queued": True, "id": jid}
+
     @app.get("/api/v1/audit")
     def audit(limit: int = Query(100, ge=1, le=1000), _: Actor = Depends(admin)):
         return store.audit_list(limit)
