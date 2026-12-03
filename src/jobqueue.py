@@ -121,9 +121,13 @@ def _view(j: dict[str, Any], t: float) -> dict[str, Any]:
     return v
 
 
-def snapshot(state: State, now: float | None = None) -> dict[str, list[dict[str, Any]]]:
-    """Masolat a konzolnak (STATUS): a sor a futasi sorrendben, es a hibas munkak (a legujabb elol)."""
+def snapshot(state: State, now: float | None = None, running: str | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Masolat a konzolnak (STATUS): a sor a futasi sorrendben, es a hibas munkak (a legujabb elol).
+    running: az eppen futo munka id-je (az elol all, 'running': true)."""
     t = time.time() if now is None else now
-    order = sorted(state["pending"], key=lambda j: (float(j.get("next_try") or 0) > t, j.get("stage") != "written",
-                                                    j.get("kind") != "incident", float(j.get("created") or 0)))
-    return {"queue": [_view(j, t) for j in order], "failed": [_view(j, t) for j in reversed(state.get("failed") or [])]}
+    order = sorted(state["pending"], key=lambda j: (j.get("id") != running, float(j.get("next_try") or 0) > t,
+                                                    j.get("stage") != "written", j.get("kind") != "incident", float(j.get("created") or 0)))
+    queue = [_view(j, t) for j in order]
+    for v in queue:
+        v["running"] = running is not None and v["id"] == running
+    return {"queue": queue, "failed": [_view(j, t) for j in reversed(state.get("failed") or [])]}

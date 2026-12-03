@@ -144,6 +144,25 @@ class RunNextTests(IsolatedTestCase):
         self.assertEqual(st["pending"], [])
         self.assertEqual(st["failed"][0]["key"], "bad")
 
+    def test_on_start_sees_the_job_still_queued_and_running(self):
+        """alpha.55 hiba: az uj munka csak a futas utan kerult a lemezre es a konzolra. Az on_start a run_job elott fut."""
+        j = job("digest", 1.0, manual=True)
+        st = {"pending": [j], "failed": []}
+        seen = []
+
+        def on_start(x):
+            snap = jobqueue.snapshot(st, running=x["id"])
+            seen.append((x["id"], [v["id"] for v in snap["queue"]], snap["queue"][0]["running"]))
+        with mock.patch.object(jobs, "run_job", side_effect=lambda *a: seen.append("run") or "done"):
+            aiops.run_next(st, None, None, on_start)
+        self.assertEqual(seen, [(j["id"], [j["id"]], True), "run"])
+        self.assertEqual(st["pending"], [])
+
+    def test_running_job_is_listed_first(self):
+        i, d = job("incident", T0 - 5), job("digest", T0 - 100)
+        snap = jobqueue.snapshot({"pending": [i, d]}, T0, running=d["id"])
+        self.assertEqual([(v["id"], v["running"]) for v in snap["queue"]], [(d["id"], True), (i["id"], False)])
+
     def test_retry_counts_attempts_not_errors(self):
         j = job("digest", 1.0)
         st = {"pending": [j], "failed": []}

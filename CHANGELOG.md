@@ -4,6 +4,14 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.56] - 2026-12-03
+
+### Fixed
+- A new job (manual or scheduled digest, incident) was saved to the state file only after it had finished, so a restart during the model call lost it; and the Status page never showed a job that was queued and started in the same loop. Now the queue is published and saved right before the job runs; the running job is first in the list with the state "running".
+
+### Changed
+- The Job queue panel on the Status page is always shown ("No job waiting." when empty), not only when something waits.
+
 ## [2.0.0-alpha.55] - 2026-12-03
 
 ### Fixed

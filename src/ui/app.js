@@ -542,12 +542,11 @@ function runsTable(runs) {
 const fmtSecs = (n) => n < 120 ? n + ' s' : n < 7200 ? Math.round(n / 60) + ' min' : Math.round(n / 360) / 10 + ' h';
 function queuePanel(s, reload) {
   const q = s.queue || [], f = s.failed || [];
-  if (!q.length && !f.length) return null;
   const jobAct = (fn, msg) => async (ev) => { ev.target.disabled = true; try { await fn(); toast(msg); setTimeout(() => reload().catch(() => {}), 1500); } catch (e) { toast(e.message, true); ev.target.disabled = false; } };
   const what = (j) => j.kind + (j.manual ? ' (manual)' : '') + (j.key ? ' · ' + j.key : '');
   const qRow = (j) => h('tr', {},
     h('td', {}, what(j)), h('td', { class: 'num' }, fmtSecs(j.age_s)), h('td', { class: 'num' }, String(j.attempts)),
-    h('td', { class: 'small' }, j.stage === 'written' ? 'stored, notification pending' : j.retry_in_s ? 'retry in ' + fmtSecs(j.retry_in_s) : 'waiting'),
+    h('td', { class: 'small' }, j.running ? 'running' : j.stage === 'written' ? 'stored, notification pending' : j.retry_in_s ? 'retry in ' + fmtSecs(j.retry_in_s) : 'waiting'),
     h('td', { class: 'small err' }, j.errors ? j.errors + ' error(s): ' + j.last_error : ''));
   const fRow = (j) => h('tr', {},
     h('td', {}, what(j)), h('td', { class: 'small nowrap' }, fmtTime(j.failed_at)), h('td', { class: 'small err' }, j.errors + ' error(s): ' + j.last_error),

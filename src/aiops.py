@@ -47,7 +47,7 @@ from notify import notify_test
 from redact import redact
 
 
-__version__ = "2.0.0-alpha.55"
+__version__ = "2.0.0-alpha.56"
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS: queue.Queue = queue.Queue()
@@ -429,13 +429,16 @@ def handle_commands(state: State) -> None:
                 event="job." + ("requeued" if cmd["cmd"] == "job-retry" else "dropped"), job_id=jid, ok=ok)
 
 
-def run_next(state: State, known: Any, pool: Any) -> str | None:
+def run_next(state: State, known: Any, pool: Any, on_start: Callable[[dict[str, Any]], None] | None = None) -> str | None:
     """A sor kovetkezo munkaja (jobqueue.pick: eloszor incidens, a kesleltetett munkak kimaradnak). A munka kivetele nem allitja meg
-    a sort: hibaszamlalo, kesleltetett ujraproba, JOB_MAX_ERRORS utan a hibas munkak listaja (P2/9). -> az eredmeny vagy None."""
+    a sort: hibaszamlalo, kesleltetett ujraproba, JOB_MAX_ERRORS utan a hibas munkak listaja (P2/9). -> az eredmeny vagy None.
+    on_start: a (lassu) futas elott hivodik: a sor a konzolon latszik, es a munka mar a lemezen van, ha kozben ujraindul."""
     job = jobqueue.pick(state)
     if job is None:
         return None
     jobqueue.mark_started(job)
+    if on_start is not None:
+        on_start(job)
     try:
         res = jobs.run_job(job, known, pool)
     except Exception as e:  # noqa: BLE001 - egy hibas munka ne allitsa meg a sort
@@ -456,8 +459,15 @@ def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
     pool, pool_key = None, None
     state = load_state()
     jobs.CHECKPOINT = lambda: save_state(state)     # a munka a VictoriaLogs-iras utan, az ertesites elott menti az allapotot (P2/9)
-    STATUS["pending"] = len(state["pending"])
-    STATUS.update(jobqueue.snapshot(state))
+    def publish(running: str | None = None) -> None:
+        STATUS["pending"] = len(state["pending"])
+        STATUS.update(jobqueue.snapshot(state, running=running))
+
+    def on_start(job: dict[str, Any]) -> None:
+        publish(job.get("id"))
+        save_state(state)       # a kezi/utemezett munka a modellhivas elott a lemezre kerul: ujrainditas utan is megvan
+
+    publish()
     if state["pending"] or state["failed"]:
         log(f"state loaded: {len(state['pending'])} queued job(s), {len(state['failed'])} failed", event="state.loaded",
             pending=len(state["pending"]), failed=len(state["failed"]))
@@ -495,9 +505,8 @@ def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
             flush_audit(store)
             if state["pending"]:
                 assert pool is not None     # a fenti 'key != pool_key' ag az elso korben mindig beallitja
-                run_next(state, known, pool)
-            STATUS["pending"] = len(state["pending"])
-            STATUS.update(jobqueue.snapshot(state))
+                run_next(state, known, pool, on_start)
+            publish()
             if pool is not None:
                 STATUS["endpoints"] = pool.status()
             save_state(state)
