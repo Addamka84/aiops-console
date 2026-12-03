@@ -4,11 +4,12 @@
 #   CONSOLE_READ_TOKEN   - read-only + may CREATE proposals (an assistant / automation)
 #   CONSOLE_OPERATOR_TOKEN - optional: day-to-day operations (incidents, maintenance windows, replays, findings), no config writes
 #   CONSOLE_METRICS_TOKEN - optional: opens only GET /metrics (for a Prometheus / VictoriaMetrics scraper)
+#   SSO_*                - optional single sign-on behind an authenticating proxy (see the README)
 #   HA_WEBHOOK_URL       - optional Home Assistant webhook for notifications
 
 services:
   aiops:
-    image: ghcr.io/OWNER/aiops-console:v2.0.0-alpha.56
+    image: ghcr.io/OWNER/aiops-console:v2.0.0-alpha.57
     container_name: aiops
     restart: unless-stopped
     environment:
@@ -21,6 +22,15 @@ services:
       CONSOLE_READ_TOKEN: ${CONSOLE_READ_TOKEN:-}
       CONSOLE_OPERATOR_TOKEN: ${CONSOLE_OPERATOR_TOKEN:-}
       CONSOLE_METRICS_TOKEN: ${CONSOLE_METRICS_TOKEN:-}
+      # Optional SSO behind an authenticating proxy (README "Single sign-on"); empty SSO_HEADER = off
+      SSO_HEADER: ${SSO_HEADER:-}
+      SSO_JWKS_URL: ${SSO_JWKS_URL:-}
+      SSO_ISSUER: ${SSO_ISSUER:-}
+      SSO_AUDIENCE: ${SSO_AUDIENCE:-}
+      SSO_ADMIN: ${SSO_ADMIN:-}
+      SSO_OPERATOR: ${SSO_OPERATOR:-}
+      SSO_READ: ${SSO_READ:-}
+      SSO_LOGOUT_URL: ${SSO_LOGOUT_URL:-}
     ports:
       - "127.0.0.1:8095:8095"   # bind to a LAN address instead if you need remote access
     volumes:

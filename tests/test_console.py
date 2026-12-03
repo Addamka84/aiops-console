@@ -499,7 +499,7 @@ class ApiTests(IsolatedTestCase):
         self.assertNotIn("eval(", js.text)
 
     def test_whoami_and_diff_endpoints(self):
-        self.assertEqual(self.c.get("/api/v1/whoami", headers=self.R | {"X-Actor": "bob"}).json(), {"role": "read", "actor": "read:bob"})
+        self.assertEqual(self.c.get("/api/v1/whoami", headers=self.R | {"X-Actor": "bob"}).json(), {"role": "read", "actor": "read:bob", "auth": "token"})
         self.assertEqual(self.c.get("/api/v1/whoami", headers=self.A).json()["role"], "admin")
         self.assertEqual(self.c.get("/api/v1/whoami").status_code, 401)
         doc = copy.deepcopy(FIXTURE)

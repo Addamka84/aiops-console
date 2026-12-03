@@ -1,6 +1,8 @@
 # REST API reference
 
 All endpoints are under `/api/v1` and take `Authorization: Bearer <token>`. Interactive docs: `http://<host>:8095/docs`.
+With single sign-on (README) a request without a token is authenticated by the proxy's signed JWT in `SSO_HEADER`; the role comes from
+`SSO_ADMIN` / `SSO_OPERATOR` / `SSO_READ`, and write requests (not GET/HEAD) also need `X-Aiops-UI: 1` (CSRF guard). A token, when sent, wins.
 
 ## Roles
 Three roles, each with the rights of the ones below it:
@@ -57,7 +59,7 @@ it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot
 | `GET /supervisor` (read), `GET /supervisor/runs?limit=20` (read), `POST /supervisor/run` (admin) | Auto AI Supervisor: state (mode, model, token budget, next run; never the key), run reports, run now (409 when off). See [supervisor.md](supervisor.md) |
 | `GET /audit` (admin) | who changed what |
 | `GET /audit/verify?days=7` (admin) | checks the audit hash chain, and that the hourly chain anchors written to VictoriaLogs are still in the local audit (a missing anchor means rows were removed or rewritten) |
-| `GET /whoami` (read) | role of the token |
+| `GET /whoami` (read) | role, actor and `auth` (`token` or `sso`; with SSO also `logout_url` when set) |
 | `GET /metrics` (metrics or read token) | Prometheus text format (outside `/api/v1`) |
 
 ## `known` patch keys

@@ -44,7 +44,7 @@ class OperatorRole(IsolatedTestCase):
             aiops.COMMANDS.get_nowait()
 
     def test_whoami(self):
-        self.assertEqual(self.c.get("/api/v1/whoami", headers=hdr("operator")).json(), {"role": "operator", "actor": "operator:tester"})
+        self.assertEqual(self.c.get("/api/v1/whoami", headers=hdr("operator")).json(), {"role": "operator", "actor": "operator:tester", "auth": "token"})
 
     def test_operator_reads(self):
         self.assertEqual(self.c.get("/api/v1/status", headers=hdr("operator")).status_code, 200)

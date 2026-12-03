@@ -7,7 +7,9 @@ Szerepkorok (Bearer token, kornyezeti valtozokbol; a tokenek nem kerulnek konfig
                                      snooze, topologia, szabalyok, beallitasok) NEM ir, javaslatot NEM hagy jova, auditot nem olvas.
 - admin    (CONSOLE_ADMIN_TOKEN):    minden, kozvetlen iras, javaslat jovahagyasa, feladatok inditasa, audit
 Kulon, szerepkor nelkuli token: CONSOLE_METRICS_TOKEN csak a GET /metrics-et nyitja (a metrikagyujtonek; a read token is eleg hozza).
-Token nelkul (egyik sincs beallitva) a vedett vegpontok 503-at adnak.
+SSO (P2/8, sso.py, alapbol ki): token nelkuli keresnel a hitelesito proxy alairt JWT-je (SSO_HEADER); a szerepkor az SSO_ADMIN / SSO_OPERATOR /
+SSO_READ listabol. SSO-val iro keres (nem GET/HEAD) csak 'X-Aiops-UI: 1' fejleccel (CSRF-vedelem: a proxy a JWT-t automatikusan kuldi).
+Token es SSO nelkul a vedett vegpontok 503-at adnak.
 """
 import collections
 import datetime as dt
@@ -41,6 +43,7 @@ import rules
 import rulesync
 import runtime
 import settings
+import sso
 import supervisor
 import topology
 from redact import redact
@@ -55,9 +58,10 @@ UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
 
 
 class Actor:
-    def __init__(self, role: str, label: str) -> None:
+    def __init__(self, role: str, label: str, via: str = "token") -> None:
         self.role = role
-        self.name = f"{role}:{label}" if label else role
+        self.via = via
+        self.name = f"sso:{label}" if via == "sso" else f"{role}:{label}" if label else role
 
 
 class ConfigPut(BaseModel):
@@ -174,8 +178,12 @@ def next_digest() -> str:
     return core.iso(t)
 
 
-def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None) -> FastAPI:
-    if tokens is None:
+def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_verifier: sso.Verifier | None = None) -> FastAPI:
+    if tokens is None:      # eles inditas: a tokenek es az SSO a kornyezetbol (a tesztek kozvetlenul adjak at)
+        cfg = sso.load_config()
+        sso_verifier = sso.Verifier(cfg) if cfg is not None else None
+        if cfg is not None:
+            core.log(f"console: SSO enabled (header {cfg.header}, issuer {cfg.issuer})", event="console.sso.enabled")
         tokens = {"read": os.environ.get("CONSOLE_READ_TOKEN", "").strip(), "operator": os.environ.get("CONSOLE_OPERATOR_TOKEN", "").strip(),
                   "admin": os.environ.get("CONSOLE_ADMIN_TOKEN", "").strip(), "metrics": os.environ.get("CONSOLE_METRICS_TOKEN", "").strip()}
     store = rt.store
@@ -206,9 +214,11 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None) -> Fas
 
     def authed(need: str) -> Callable[[Request, str | None, str | None], Actor]:
         def dep(request: Request, authorization: str | None = Header(None), x_actor: str | None = Header(None)) -> Actor:
-            if not any(tokens.get(r) for r in ROLES):
+            if not any(tokens.get(r) for r in ROLES) and sso_verifier is None:
                 raise HTTPException(503, "no API tokens configured (set CONSOLE_READ_TOKEN / CONSOLE_OPERATOR_TOKEN / CONSOLE_ADMIN_TOKEN)")
             got = (authorization or "")[7:].strip() if (authorization or "").lower().startswith("bearer ") else ""
+            if not got and sso_verifier is not None and request.headers.get(sso_verifier.cfg.header):
+                return sso_actor(request, need)
             gb = got.encode("utf-8", "replace")      # a compare_digest nem-ASCII str-re TypeError-t dobna (500)
             role = None
             if got:
@@ -225,6 +235,27 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None) -> Fas
                 raise HTTPException(403, f"{need} token required")
             return Actor(role, ACTOR_RX.sub("", x_actor or "")[:32])
         return dep
+
+    def sso_actor(request: Request, need: str) -> Actor:
+        """Token nelkuli keres a proxy JWT-jevel (P2/8). Hibas allitas -> 401 (a hibas probak korlatja itt is), nincs szerepkor -> 403."""
+        assert sso_verifier is not None
+        try:
+            claims = sso_verifier.verify(request.headers.get(sso_verifier.cfg.header, "").strip())
+        except sso.SSOError as e:
+            core.log(f"console: SSO assertion rejected: {e}", key=("console_sso_rejected", str(e)), event="console.sso.rejected", reason=str(e))
+            if failure(request.client.host if request.client else "-"):
+                raise HTTPException(429, "too many failed attempts", headers={"Retry-After": "60"}) from None
+            raise HTTPException(401, "invalid SSO assertion") from None
+        email, groups = sso.identity(claims)
+        role = sso.role_for(sso_verifier.cfg, email, groups)
+        if role is None:
+            core.log("console: SSO user without a role", key=("console_sso_norole", email), event="console.sso.no_role", actor=sso.actor_label(email))
+            raise HTTPException(403, "signed in, but no console role is assigned to this user (SSO_ADMIN / SSO_OPERATOR / SSO_READ)")
+        if request.method not in ("GET", "HEAD") and request.headers.get("x-aiops-ui") != "1":
+            raise HTTPException(403, "X-Aiops-UI: 1 header required for SSO write requests (CSRF protection)")
+        if ROLES.index(role) < ROLES.index(need):
+            raise HTTPException(403, f"{need} role required")
+        return Actor(role, sso.actor_label(email), via="sso")
 
     read, operator, admin = authed("read"), authed("operator"), authed("admin")
 
@@ -318,7 +349,10 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None) -> Fas
 
     @app.get("/api/v1/whoami")
     def whoami(who: Actor = Depends(read)):
-        return {"role": who.role, "actor": who.name}
+        out = {"role": who.role, "actor": who.name, "auth": who.via}
+        if who.via == "sso" and sso_verifier is not None and sso_verifier.cfg.logout_url:
+            out["logout_url"] = sso_verifier.cfg.logout_url
+        return out
 
     # ------------------------------------------------------------ allapot
     @app.get("/api/v1/status")

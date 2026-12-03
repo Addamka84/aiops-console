@@ -28,7 +28,7 @@ const fmtTime = (iso) => { if (!iso) return '-'; const d = new Date(iso); return
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const S = {
-  token: storage.get('token') || '', role: null, actor: '', tab: storage.get('tab') || 'status',
+  token: storage.get('token') || '', role: null, actor: '', sso: false, logoutUrl: '', ssoTried: false, tab: storage.get('tab') || 'status',
   snoozes: [], snoozeHours: 24, known: null, base: null, draft: null, test: null, testHours: 24, testError: '', diff: null, comment: '',
   timer: null, proposalsPending: 0,
 };
@@ -37,7 +37,8 @@ let toastTimer = null;
 async function api(method, path, body) {
   const r = await fetch(path, {
     method,
-    headers: Object.assign({ Authorization: 'Bearer ' + S.token }, body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    // SSO (P2/8): no token; the proxy adds its signed assertion. X-Aiops-UI marks our own requests (the console's CSRF check for SSO writes).
+    headers: Object.assign({ 'X-Aiops-UI': '1' }, S.token ? { Authorization: 'Bearer ' + S.token } : {}, body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const txt = await r.text();
@@ -104,6 +105,7 @@ function renderShell(content) {
     h('header', {}, h('div', { class: 'bar' },
       h('span', { class: 'brand' }, 'aiops console ', verEl()),
       h('span', { class: 'grow' }),
+      S.sso ? h('span', { class: 'muted small', title: 'Signed in through the SSO proxy' }, S.actor.replace(/^sso:/, '')) : null,
       h('span', { class: 'badge ' + (isAdmin() ? 'b-up' : 'b-unknown'), title: S.actor }, S.role),
       h('button', { class: 'btn', onclick: signOut }, 'Sign out'))),
     h('div', { class: 'layout' }, h('nav', { class: 'side', 'aria-label': 'Sections' }, items), h('main', {}, content)));
@@ -124,12 +126,28 @@ function go(tab) {
   clearInterval(S.timer); S.timer = null;
   render();
 }
-function signOut() { storage.del('token'); S.token = ''; S.role = null; clearInterval(S.timer); render(); }
+function signOut() {
+  if (S.sso) { if (S.logoutUrl) location.href = S.logoutUrl; else toast('Signed in through the proxy: sign out there (no SSO_LOGOUT_URL is set).', true); return; }
+  storage.del('token'); S.token = ''; S.role = null; clearInterval(S.timer); render();
+}
+// SSO (P2/8): without a stored token, ask once whether the proxy already signed us in.
+async function trySso() {
+  S.ssoTried = true;
+  try {
+    const w = await api('GET', '/api/v1/whoami');
+    if (w.auth !== 'sso') return '';
+    S.sso = true; S.role = w.role; S.actor = w.actor; S.logoutUrl = w.logout_url || '';
+    return '';
+  } catch (e) { return e.status === 403 ? e.message : ''; }
+}
 
 async function render() {
   if (S.tab !== 'status' && S.timer) { clearInterval(S.timer); S.timer = null; }
   await loadVersion();
-  if (!S.token) return renderLogin();
+  if (!S.token && !S.sso) {
+    const why = S.ssoTried ? '' : await trySso();
+    if (!S.sso) return renderLogin(why);
+  }
   if (!S.role) {
     try {
       const w = await api('GET', '/api/v1/whoami');
@@ -139,7 +157,10 @@ async function render() {
   refreshPendingCount();
   const page = { status: pageStatus, incidents: pageIncidents, maintenance: pageMaint, known: pageKnown, topology: pageTopology, rules: pageRules, ingest: pageIngest, supervisor: pageSupervisor, replay: pageReplay, settings: pageSettings, proposals: pageProposals, history: pageHistory }[S.tab] || pageStatus;
   try { await page(); } catch (e) {
-    if (e.status === 401) { storage.del('token'); S.token = ''; S.role = null; return renderLogin('Session expired.'); }
+    if (e.status === 401) {
+      if (S.sso) { location.reload(); return; }   // the proxy session expired: a reload goes through its sign-in again
+      storage.del('token'); S.token = ''; S.role = null; return renderLogin('Session expired.');
+    }
     renderShell(h('div', { class: 'err' }, e.message));
   }
 }

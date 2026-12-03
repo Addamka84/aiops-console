@@ -4,6 +4,15 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.0.0-alpha.57] - 2026-12-03
+
+### Added
+- Optional single sign-on behind an authenticating proxy (P2/8): with `SSO_HEADER`, `SSO_JWKS_URL`, `SSO_ISSUER` and `SSO_AUDIENCE` set, a request without a token is authenticated by the proxy's signed JWT (Cloudflare Access `Cf-Access-Jwt-Assertion`, oauth2-proxy, Authentik, ...). The console checks the signature against the issuer's JWKS (cached for an hour, refreshed on an unknown key at most once a minute), `iss`, `aud` and `exp`; only RS256 / ES256. Roles come from `SSO_ADMIN` / `SSO_OPERATOR` / `SSO_READ` (e-mails or `group:<name>`); no role is 403. SSO write requests need `X-Aiops-UI: 1` (CSRF guard; the UI sends it). The UI signs in without a token when the proxy already did, shows the user and signs out through `SSO_LOGOUT_URL`. The audit names SSO users `sso:<e-mail>`. Tokens work as before. Off by default.
+- `GET /api/v1/whoami` also returns `auth` (`token` or `sso`).
+
+### Security
+- New runtime dependencies for the JWT check: `PyJWT`, `cryptography` (with `cffi`, `pycparser`).
+
 ## [2.0.0-alpha.56] - 2026-12-03
 
 ### Fixed

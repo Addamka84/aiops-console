@@ -64,6 +64,25 @@ See [`docker-compose.example.yml`](docker-compose.example.yml) (image `ghcr.io/a
 | `CONSOLE_ADMIN_TOKEN` | full access (required; at least 32 random characters) |
 | `CONSOLE_READ_TOKEN`, `CONSOLE_OPERATOR_TOKEN`, `CONSOLE_METRICS_TOKEN` | optional: read + proposals, day-to-day operations, `/metrics` only |
 | `HA_WEBHOOK_URL` | optional Home Assistant webhook for notifications |
+| `SSO_*` | optional single sign-on behind an authenticating proxy, see below |
+
+### Single sign-on (optional)
+Behind an authenticating proxy (Cloudflare Access, oauth2-proxy, Authentik, a corporate gateway) the UI needs no token: the console
+verifies the proxy's signed JWT itself (signature from the issuer's JWKS, `iss`, `aud`, `exp`; RS256 or ES256 only) and never trusts a
+plain user header. Tokens keep working next to it (API, automation, metrics). Off unless `SSO_HEADER` is set.
+
+| Variable | Cloudflare Access example |
+|---|---|
+| `SSO_HEADER` | `Cf-Access-Jwt-Assertion` |
+| `SSO_JWKS_URL` (https) | `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` |
+| `SSO_ISSUER` | `https://<team>.cloudflareaccess.com` |
+| `SSO_AUDIENCE` | the application's AUD tag (comma-separated if several) |
+| `SSO_ADMIN`, `SSO_OPERATOR`, `SSO_READ` | e-mail addresses and/or `group:<name>` (the `groups` claim, where the proxy passes it), comma-separated |
+| `SSO_LOGOUT_URL` | `/cdn-cgi/access/logout` |
+
+A signed-in user without a role gets 403. SSO write requests must carry `X-Aiops-UI: 1` (the UI sends it): the proxy attaches its
+assertion to every request, so this header is the CSRF guard. The audit log names SSO users as `sso:<e-mail>`. A missing or invalid
+setting turns SSO off with an error in the service log.
 
 The first start seeds the config from `KNOWN_FILE` (if set and valid) or a generic default; after that the store in `/data` is the source of truth.
 The container runs as a non-root user with a read-only root filesystem; `/data` is the only writable path. Other settings are edited in the UI
