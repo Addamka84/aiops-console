@@ -1,8 +1,16 @@
 # Changelog
 
 All notable changes of aiops-console. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
-versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`). The release job publishes the entry of a tag as its
+versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`, then `2.0.0-rc.N`). The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
+
+## [2.0.0-rc.1] - 2026-12-05
+
+First release candidate of 2.0.0: the feature set is complete (P2/8 single sign-on was tested live behind Cloudflare Access). 2.0.0 follows after at least seven days on this candidate with green nightly runs, no warning or error of its own in the service log, live incidents handled correctly and a successful restore test from a backup.
+
+### Changed
+- Stopping the service while a job runs (for example a model call of several minutes) is no longer a warning: the job was saved before it started and resumes after the restart, so the shutdown logs `service.stop.job_interrupted` (info) with the job id. Other threads still running at shutdown remain a `service.stop.threads_left` warning.
+- A model endpoint that fails a check or a try is logged as `llm.endpoint.down` at info level; it becomes a warning only after three failures in a row (with the default `ENDPOINT_CHECK_S` of 60 s, an outage of about three minutes). Short outages, such as a restart of the model host, no longer raise a warning; jobs still move to the next endpoint at once.
 
 ## [2.0.0-alpha.57] - 2026-12-03
 

@@ -43,10 +43,22 @@ def main() -> int:
                     log_config=core.UVICORN_LOG_CONFIG)   # az uvicorn hibai is a konzol naplo-formatumaban (P1/5)
     finally:
         # Az uvicorn SIGTERM/SIGINT-re rendben leall; utana a hatterszalak is (legfeljebb 10 mp, a Docker stop alapertelmezett ideje alatt).
-        left = lifecycle.stop_all(timeout=8)
-        if left:
-            core.log(f"shutdown: threads still running: {', '.join(left)}", event="service.stop.threads_left", level="warning", threads=", ".join(left))
+        report_left_threads(lifecycle.stop_all(timeout=8), core.STATUS)
     return 0
+
+
+def report_left_threads(left: list[str], status: dict) -> None:
+    """Leallaskor a meg futo szalak. Ha csak a munkaszal maradt, mert egy munka fut (pl. hosszu modellhivas), az nem hiba: a munka a
+    futas elott a lemezre kerult (P2/9, on_start), ujrainditas utan folytatodik -> info. Minden mas eset warning."""
+    if not left:
+        return
+    running = [j for j in status.get("queue") or [] if j.get("running")]
+    if left == ["aiops-worker"] and running:
+        j = running[0]
+        core.log(f"shutdown: job {j.get('id')} ({j.get('kind')}) interrupted; it is saved in the queue and resumes after restart",
+                 event="service.stop.job_interrupted", job_id=j.get("id"), kind=j.get("kind"))
+        return
+    core.log(f"shutdown: threads still running: {', '.join(left)}", event="service.stop.threads_left", level="warning", threads=", ".join(left))
 
 
 if __name__ == "__main__":

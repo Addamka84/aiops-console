@@ -102,13 +102,17 @@ def _auth(url: str | None = None) -> dict[str, str]:
     return {"Authorization": "Bearer " + CFG["LLM_API_KEY"]}
 
 
+DOWN_WARN_AFTER = 3     # ennyi egymas utani sikertelen ellenorzes/probalkozas utan warning a kieses (elotte info: a rovid kieses nem riaszt)
+
+
 class EndpointPool:
     """Prioritasi sorrendu vegpontok; a nem elerhetoeket exponencialis visszalepessel kerulgeti."""
 
     def __init__(self, urls: Iterable[str], model: str) -> None:
         self.model = model
         self._lock = threading.Lock()   # az allapotot a munka-szal (pick/mark_down) es az ellenorzo szal (check_all) is irja
-        self.eps: list[dict[str, Any]] = [{"url": u, "down_until": 0.0, "fails": 0, "state": "unknown", "checked": "", "latency_ms": None, "why": ""} for u in urls]
+        self.eps: list[dict[str, Any]] = [{"url": u, "down_until": 0.0, "fails": 0, "state": "unknown", "checked": "", "latency_ms": None, "why": "",
+                                           "down_checks": 0} for u in urls]
 
     def _probe(self, ep: dict[str, Any]) -> tuple[bool, str]:
         """Rovid timeoutu elerhetoseg- es modell-ellenorzes. -> (ok, ok_text)"""
@@ -137,8 +141,8 @@ class EndpointPool:
             ep["down_until"] = time.monotonic() + wait
             ep["state"] = "down"
             ep["why"] = str(reason)[:200]
-        log(f"LLM endpoint down: {ep['url']} ({reason}); next try in {int(wait)} s", key=("ep", ep["url"]), event="llm.endpoint.down", level="warning",
-                endpoint=ep["url"], retry_s=int(wait))
+        log(f"LLM endpoint down: {ep['url']} ({reason}); next try in {int(wait)} s", key=("ep", ep["url"]), event="llm.endpoint.down",
+                level="warning" if ep["fails"] >= DOWN_WARN_AFTER else "info", endpoint=ep["url"], retry_s=int(wait))
 
     def pick(self) -> dict[str, Any] | None:
         """Az elso elerheto vegpont, vagy None. A lent levoket nem probalja a visszalepesi ido lejarta elott."""
@@ -169,14 +173,22 @@ class EndpointPool:
                 ep["latency_ms"] = ms if ok else None
                 ep["why"] = "" if ok else why
                 if ok:
-                    ep["state"], ep["fails"], ep["down_until"] = "up", 0, 0.0
+                    ep["state"], ep["fails"], ep["down_until"], ep["down_checks"] = "up", 0, 0.0, 0
                 else:
                     if ep["state"] != "down":
                         ep["fails"] = max(ep["fails"], 1)
                     ep["state"] = "down"
                     ep["down_until"] = max(ep["down_until"], time.monotonic() + max(15, CFG["ENDPOINT_CHECK_S"]))
-            log(f"LLM endpoint up: {ep['url']}" if ok else f"LLM endpoint down: {ep['url']} ({why})", key=("epcheck", ep["url"]),
-                event="llm.endpoint.up" if ok else "llm.endpoint.down", level="info" if ok else "warning", endpoint=ep["url"])
+                    ep["down_checks"] = ep.get("down_checks", 0) + 1
+                sustained = not ok and ep["down_checks"] >= DOWN_WARN_AFTER
+            if ok:
+                log(f"LLM endpoint up: {ep['url']}", key=("epcheck", ep["url"]), event="llm.endpoint.up", endpoint=ep["url"])
+            else:
+                # Rovid kieses (pl. egy-ket perces ujrainditas) info; tartos kieses (DOWN_WARN_AFTER egymas utani ellenorzes) warning. Az uzenet a
+                # warningnal mas, hogy az azonos kulcsu ismetles-szures atengedje; utana a kieses vegeig nem ismetlodik.
+                log(f"LLM endpoint down: {ep['url']} ({why})" + (f", down for {DOWN_WARN_AFTER}+ checks" if sustained else ""),
+                    key=("epcheck", ep["url"]), event="llm.endpoint.down", level="warning" if sustained else "info", endpoint=ep["url"],
+                    down_checks=ep["down_checks"])
 
     def status(self) -> list[dict[str, Any]]:
         now = time.monotonic()

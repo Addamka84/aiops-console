@@ -5,6 +5,7 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 from _base import IsolatedTestCase
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -106,6 +107,31 @@ class CheckAllTests(IsolatedTestCase):
         pool.check_all()
         pool.check_all()
         self.assertEqual((pool.eps[0]["state"], pool.eps[0]["fails"]), ("down", 1))   # ismetelt ellenorzes nem huzza a visszalepest
+
+    def test_short_outage_is_info_sustained_is_one_warning(self):
+        u, _ = self.fake()
+        pool = llm.EndpointPool([u], MODEL)
+        with mock.patch.object(llm, "log") as lg:
+            pool.check_all()
+            pool.eps[0]["url"] = "http://127.0.0.1:9"
+            for _ in range(llm.DOWN_WARN_AFTER + 2):
+                pool.check_all()
+            pool.eps[0]["url"] = u
+            pool.check_all()
+            pool.eps[0]["url"] = "http://127.0.0.1:9"
+            pool.check_all()                                                          # uj kieses: ujra info-val indul
+        down = [c.kwargs["level"] for c in lg.call_args_list if c.kwargs["event"] == "llm.endpoint.down"]
+        n = llm.DOWN_WARN_AFTER
+        self.assertEqual(down, ["info"] * (n - 1) + ["warning"] * 3 + ["info"])
+        warn_msgs = {c.args[0] for c in lg.call_args_list if c.kwargs.get("level") == "warning"}
+        self.assertEqual(len(warn_msgs), 1)                                          # azonos szoveg: az ismetles-szures csak egyszer engedi ki
+
+    def test_mark_down_warns_only_after_repeated_failures(self):
+        pool = llm.EndpointPool(["http://127.0.0.1:9"], MODEL)
+        with mock.patch.object(llm, "log") as lg:
+            for _ in range(llm.DOWN_WARN_AFTER):
+                pool.mark_down(pool.eps[0], "generalas sikertelen: x")
+        self.assertEqual([c.kwargs["level"] for c in lg.call_args_list], ["info"] * (llm.DOWN_WARN_AFTER - 1) + ["warning"])
 
 
 class TickTests(IsolatedTestCase):
