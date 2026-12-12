@@ -4,6 +4,12 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.3] - 2026-12-12
+
+### Added
+- Colour theme switch in the header: Auto (follows the system setting, as before), Light or Dark. The choice is kept in the browser's local storage; the token stays in the session storage of the tab.
+- Incidents page: a "Trend in this view" panel for the current filter (state, window, host): incidents per day (per hour in the 24 h view) stacked by severity, the hosts that appear in the most incidents (a click filters the list to that host), open / acknowledged counts and the median time to resolve. Drawn as inline SVG; no external library, the CSP is unchanged.
+
 ## [2.1.0-alpha.2] - 2026-12-12
 
 ### Fixed

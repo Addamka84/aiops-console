@@ -24,6 +24,18 @@ const storage = {
   set(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { /* ignore */ } },
   del(k) { try { sessionStorage.removeItem(k); } catch (e) { /* ignore */ } },
 };
+// Theme: auto (follows the system) / light / dark; kept in localStorage (not a secret, unlike the token in sessionStorage).
+const THEMES = [['auto', '◐ Auto'], ['light', '☀ Light'], ['dark', '☾ Dark']];
+const theme = {
+  get() { try { const t = localStorage.getItem('aiops-theme'); return THEMES.some((x) => x[0] === t) ? t : 'auto'; } catch (e) { return 'auto'; } },
+  apply(t) { if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; },
+  next() {
+    const i = THEMES.findIndex((x) => x[0] === theme.get()), t = THEMES[(i + 1) % THEMES.length][0];
+    try { localStorage.setItem('aiops-theme', t); } catch (e) { /* ignore */ }
+    theme.apply(t); return t;
+  },
+};
+theme.apply(theme.get());
 const fmtTime = (iso) => { if (!iso) return '-'; const d = new Date(iso); return isNaN(d) ? String(iso) : d.toLocaleString(); };
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -107,6 +119,8 @@ function renderShell(content) {
       h('span', { class: 'grow' }),
       S.sso ? h('span', { class: 'muted small', title: 'Signed in through the SSO proxy' }, S.actor.replace(/^sso:/, '')) : null,
       h('span', { class: 'badge ' + (isAdmin() ? 'b-up' : 'b-unknown'), title: S.actor }, S.role),
+      h('button', { class: 'btn', title: 'Colour theme: auto follows the system setting', 'aria-label': 'Colour theme',
+        onclick: (e) => { const t = theme.next(); e.currentTarget.textContent = THEMES.find((x) => x[0] === t)[1]; } }, THEMES.find((x) => x[0] === theme.get())[1]),
       h('button', { class: 'btn', onclick: signOut }, 'Sign out'))),
     h('div', { class: 'layout' }, h('nav', { class: 'side', 'aria-label': 'Sections' }, items), h('main', {}, content)));
   stackTables(app);
@@ -320,6 +334,62 @@ function incDetailEl(d) {
     h('h3', {}, 'Timeline'), incTimeline(d),
     actions);
 }
+// Incident trend: per day (per hour in the 24 h view) stacked by severity, the hosts touched most, and how fast incidents get resolved.
+const INC_SEVS = ['critical', 'high', 'medium', 'low', 'info'];
+function incCharts(list, hours) {
+  if (!list.length) return null;
+  const step = hours <= 24 ? 3600e3 : 86400e3, now = Date.now();
+  const start = hours <= 24 ? Math.floor((now - hours * 3600e3) / step) * step : (() => { const d = new Date(now - hours * 3600e3); d.setHours(0, 0, 0, 0); return d.getTime(); })();
+  const n = Math.max(1, Math.ceil((now - start) / step));
+  const cnt = Array.from({ length: n }, () => Object.fromEntries(INC_SEVS.map((k) => [k, 0])));
+  for (const i of list) {
+    const t = Date.parse(i.time), k = Math.floor((t - start) / step);
+    if (k >= 0 && k < n) cnt[k][INC_SEVS.includes(i.max_severity) ? i.max_severity : 'info']++;
+  }
+  const W = 560, H = 190, L = 30, R = 6, T = 8, B = 24;
+  const sums = cnt.map((c) => INC_SEVS.reduce((a, k) => a + c[k], 0));
+  const ymax = niceMax(Math.max(...sums, 1)), bw = (W - L - R) / n, y = (v) => T + (H - T - B) * (1 - v / ymax);
+  const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'chart', role: 'img', 'aria-label': 'Incidents per ' + (step === 3600e3 ? 'hour' : 'day') + ' by severity' });
+  for (let g = 0; g <= 2; g++) {
+    const v = (ymax * g) / 2;
+    svg.append(svgEl('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid-line' }), svgEl('text', { x: L - 5, y: y(v) + 4, class: 'axis', 'text-anchor': 'end' }, fmtShort(v)));
+  }
+  const every = Math.max(1, Math.ceil(n / 8));
+  cnt.forEach((c, i) => {
+    let acc = 0;
+    const d = new Date(start + i * step);
+    const lab = step === 3600e3 ? String(d.getHours()).padStart(2, '0') + ':00' : d.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' });
+    for (const k of [...INC_SEVS].reverse()) {
+      if (!c[k]) continue;
+      const top = y(acc + c[k]), hgt = y(acc) - top;
+      acc += c[k];
+      svg.append(svgEl('rect', { x: L + i * bw + 0.5, y: top, width: Math.max(bw - 1, 1), height: Math.max(hgt, 0.5), class: 'f-' + k }, svgEl('title', {}, lab + ' · ' + k + ': ' + c[k])));
+    }
+    if (i % every === 0) svg.append(svgEl('text', { x: L + i * bw + bw / 2, y: H - 7, class: 'axis', 'text-anchor': 'middle' }, lab));
+  });
+  const legend = h('div', { class: 'legend' }, INC_SEVS.filter((k) => list.some((i) => (i.max_severity || 'info') === k))
+    .map((k) => h('span', { class: 'lg' }, h('i', { class: 'sw f-' + k }), k, ' ', h('span', { class: 'muted' }, list.filter((i) => (i.max_severity || 'info') === k).length))));
+  const byHost = {};
+  for (const i of list) for (const x of i.hosts || []) byHost[x] = (byHost[x] || 0) + 1;
+  const top = Object.entries(byHost).sort((a, b) => b[1] - a[1]).slice(0, 8), hmax = top.length ? top[0][1] : 1;
+  const hosts = top.length ? h('div', { class: 'hbar' }, top.flatMap(([k, v]) => [
+    h('button', { class: 'icon', style: 'font-size:13px;text-align:left;color:var(--text)', title: 'Filter the list to this host',
+      onclick: () => { S.inc.host = k; S.inc.picked.clear(); drawInc(); } }, k),
+    h('div', { class: 'track' }, h('div', { class: 'fill', style: 'width:' + Math.round((v / hmax) * 100) + '%' })), h('span', { class: 'muted' }, v)]))
+    : h('p', { class: 'muted small' }, 'No host names in these incidents.');
+  const res = list.filter((i) => i.state === 'resolved' && i.state_ts).map((i) => (Date.parse(i.state_ts) - Date.parse(i.time)) / 3600e3).filter((v) => v >= 0).sort((a, b) => a - b);
+  const med = res.length ? res[Math.floor(res.length / 2)] : null;
+  const dur = (hrs) => (hrs < 1 ? Math.round(hrs * 60) + ' min' : hrs < 48 ? hrs.toFixed(1) + ' h' : (hrs / 24).toFixed(1) + ' days');
+  const st = (k) => list.filter((i) => i.state === k).length;
+  return h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Trend in this view'),
+    h('div', { class: 'stats', style: 'margin-bottom:10px' },
+      h('div', { class: 'stat' }, h('div', { class: 'big' }, list.length), h('div', { class: 'small muted' }, 'incidents')),
+      h('div', { class: 'stat' }, h('div', { class: 'big' }, st('open') + ' / ' + st('acknowledged')), h('div', { class: 'small muted' }, 'open / acknowledged')),
+      h('div', { class: 'stat' }, h('div', { class: 'big' }, med === null ? '-' : dur(med)), h('div', { class: 'small muted' }, 'median time to resolve (' + res.length + ' resolved)'))),
+    h('div', { class: 'charts' },
+      h('div', {}, h('div', { class: 'small muted' }, 'Incidents per ' + (step === 3600e3 ? 'hour' : 'day') + ', by severity'), svg, legend),
+      h('div', {}, h('div', { class: 'small muted', style: 'margin-bottom:6px' }, 'Hosts in the most incidents'), hosts)));
+}
 function drawInc() {
   const x = S.inc, q = x.quality, op = canOperate();
   const hosts = [...new Set((x.list || []).flatMap((i) => i.hosts || []))].sort();
@@ -353,6 +423,7 @@ function drawInc() {
         h('div', { class: 'stat' }, h('div', { class: 'big' }, pctOf(q.grouping)), h('div', { class: 'small muted' }, 'grouping right')))) : null,
     x.error ? h('div', { class: 'err' }, x.error) : null,
     x.detail ? incDetailEl(x.detail) : null,
+    x.state === 'all' || x.state === 'unresolved' ? incCharts(shown, x.hours) : null,
     h('div', { class: 'panel' },
       h('div', { class: 'row' },
         h('select', { onchange: async (e) => { x.state = e.target.value; await loadIncList(); drawInc(); } },
