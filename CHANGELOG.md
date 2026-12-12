@@ -1,8 +1,19 @@
 # Changelog
 
 All notable changes of aiops-console. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
-versions are [SemVer](https://semver.org/) pre-releases (`2.0.0-alpha.N`, then `2.0.0-rc.N`). The release job publishes the entry of a tag as its
+versions follow [SemVer](https://semver.org/): pre-releases `2.0.0-alpha.N` and `2.0.0-rc.N`, then `2.0.0`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
+
+## [2.0.0] - 2026-12-12
+
+First stable release. The code is unchanged from 2.0.0-rc.1; this release only changes the version and moves the `latest` image tag here.
+
+Release criteria, checked on the live lab installation (rc.1 from 2026-12-05 14:41 UTC to 2026-12-12):
+- Seven days on the candidate. The only interruption was a planned hardware move of the host on 2026-12-09; the service came back healthy without restarts since.
+- Seven green nightly runs in a row (2026-12-06 to 2026-12-12).
+- No warning or error caused by the service itself. The eight warnings in the period all came from the model host being unavailable (`llm.endpoint.down` after three failed checks, Supervisor tasks failing on HTTP 500 or timeouts of the model server), which is the intended signal.
+- Live incidents handled: 56 incidents in the period, each analysed and notified, no failed job; among them the correlated outage of the host move (four alerts in one incident).
+- Restore from backup tested on 2026-12-05.
 
 ## [2.0.0-rc.1] - 2026-12-05
 
