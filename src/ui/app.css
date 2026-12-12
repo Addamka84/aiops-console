@@ -148,3 +148,7 @@ i.sw.f-critical { background: var(--bad); } i.sw.f-high { background: var(--c3);
 .hbar .fill { background: var(--c0); height: 100%; border-radius: 4px; }
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
 .charts > div { min-width: 0; }
+.tree { border-left: 2px solid var(--line); padding-left: 10px; }
+.tnode { padding: 4px 0; }
+.tnode.dim { opacity: .7; }
+.tnode .tlist { margin: 2px 0 2px 20px; padding-left: 14px; }

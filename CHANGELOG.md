@@ -4,6 +4,12 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.4] - 2026-12-13
+
+### Added
+- Incident path: the incident detail shows the systems of the incident as a tree from the topology. The root-cause hypothesis is on top; under each system are the systems that depend on it, with the alerts and the triage issues that name them. Systems that depend on the root but have no alert or issue are shown dimmed as "may be affected" (at most 10, the rest as a count). Alerts that name no system of the topology are listed apart. New endpoint `GET /api/v1/incidents/{id}/tree` (read role).
+- The tree is built from today's topology, not the one at the time of the incident; the page says so and shows the topology revision.
+
 ## [2.1.0-alpha.3] - 2026-12-12
 
 ### Added

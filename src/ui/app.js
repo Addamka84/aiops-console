@@ -265,10 +265,12 @@ async function loadIncDetail() {
   const x = S.inc;
   if (!x.sel) { x.detail = null; return; }
   try {
-    x.detail = await api('GET', '/api/v1/incidents/' + encodeURIComponent(x.sel));
+    const [d, tree] = await Promise.all([api('GET', '/api/v1/incidents/' + encodeURIComponent(x.sel)),
+      api('GET', '/api/v1/incidents/' + encodeURIComponent(x.sel) + '/tree').catch(() => null)]);   // a fa hianya nem akadalyozza a reszleteket
+    x.detail = d; x.tree = tree;
     x.owner = x.detail.owner || '';
     if (x.detail.feedback) x.fb = Object.assign({ comment: '' }, x.detail.feedback);
-  } catch (e) { x.detail = null; x.error = e.message; }
+  } catch (e) { x.detail = null; x.tree = null; x.error = e.message; }
 }
 async function pageIncidents() { await loadIncList(); await loadIncDetail(); drawInc(); }
 async function incSelect(id) {
@@ -293,6 +295,27 @@ function incTimeline(d) {
   }
   return h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Who'), h('th', {}, 'What'))),
     h('tbody', {}, ev.map((e) => h('tr', {}, h('td', { class: 'nowrap small' }, fmtTime(e.ts)), h('td', { class: 'small nowrap' }, e.who), h('td', { class: 'small' }, e.what)))));
+}
+// Incident path: the root hypothesis, the alerted systems and what depends on them, from today's topology (GET /incidents/{id}/tree).
+const TREE_ROLE = { root: ['root cause?', 'b-down', 'Root-cause hypothesis of the correlation (not a certainty)'],
+  alert: ['alert', 'b-pending', 'An alert named this system'], issue: ['in triage', 'b-ok', 'Only the AI triage names this system'],
+  impacted: ['may be affected', 'b-unknown', 'Depends on the root; no alert and no issue (possible impact, not an observation)'] };
+function incTreeEl(t) {
+  if (!t) return null;
+  if (!t.nodes.length) return h('p', { class: 'muted small' }, 'No system of the topology is named in this incident' + (t.unmatched_alerts.length ? ' (' + t.unmatched_alerts.length + ' alert(s) without a known name).' : '.'));
+  const rows = t.nodes.map((n) => {
+    const [label, cls, tip] = TREE_ROLE[n.role] || [n.role, 'b-unknown', ''];
+    return h('div', { class: 'tnode' + (n.role === 'impacted' ? ' dim' : ''), style: 'padding-left:' + (n.depth * 22) + 'px' },
+      h('div', { class: 'row' }, n.depth ? h('span', { class: 'muted', 'aria-hidden': 'true' }, '└') : null,
+        h('b', {}, n.name), n.kind ? h('span', { class: 'muted small' }, n.kind) : null, h('span', { class: 'badge ' + cls, title: tip }, label)),
+      n.alerts.length ? h('ul', { class: 'small mono tlist' }, n.alerts.map((a) => h('li', {}, a))) : null,
+      n.issues.length ? h('ul', { class: 'small tlist' }, n.issues.map((i) => h('li', {}, sevBadge(i.severity || 'info'), ' ', i.title))) : null);
+  });
+  return h('div', { class: 'tree' }, rows,
+    t.impacted_more ? h('p', { class: 'muted small' }, '… and ' + t.impacted_more + ' more system(s) depending on the root.') : null,
+    t.unmatched_alerts.length ? h('details', {}, h('summary', { class: 'small' }, 'Alerts without a system of the topology (' + t.unmatched_alerts.length + ')'),
+      h('ul', { class: 'small mono' }, t.unmatched_alerts.map((a) => h('li', {}, a)))) : null,
+    h('p', { class: 'muted small' }, 'Built from today\'s topology (revision ' + t.topology_rev + '); a system added or removed since the incident may differ. The parent of a system is the nearest system it depends on.'));
 }
 function incDetailEl(d) {
   const x = S.inc;
@@ -331,6 +354,7 @@ function incDetailEl(d) {
     (d.side_issues || []).length ? h('details', {}, h('summary', { class: 'small' }, 'Unrelated to the alert, left to the daily digest (' + d.side_issues.length + ')'),
       h('ul', { class: 'small' }, d.side_issues.map((s) => h('li', {}, sevBadge(s.severity || 'info'), ' ' + s.title + ((s.hosts || []).length ? ' (' + s.hosts.join(', ') + ')' : ''))))) : null,
     d.guard_notes.length ? h('div', { class: 'note small' }, 'Guards changed the model output: ' + d.guard_notes.join('; ')) : null,
+    S.inc.tree && S.inc.tree.nodes ? [h('h3', {}, 'Incident path'), incTreeEl(S.inc.tree)] : null,
     h('h3', {}, 'Timeline'), incTimeline(d),
     actions);
 }

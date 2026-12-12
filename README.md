@@ -18,7 +18,7 @@ VictoriaLogs ──► pre-filter (noise / known issues) ──► LLM (JSON sch
 - **Guards on the model output**: hosts and causes must be grounded in the input; severity is capped by the evidence.
 - **New-pattern and rate-spike detection** (no LLM), with a one-click noise rule or alert-rule draft.
 - **Alert rules edited in the UI**, backtested, and released to vmalert.
-- **Incident workbench**: state, owner, notes, feedback and triage-quality ratios; change many incidents at once (select, filter by host); trend chart per severity and host; **replay** a stored incident with today's rules or another model.
+- **Incident workbench**: state, owner, notes, feedback and triage-quality ratios; change many incidents at once (select, filter by host); trend chart per severity and host; incident path tree from the topology; **replay** a stored incident with today's rules or another model.
 - **Maintenance windows** and **flapping** handling.
 - **Change control**: versioned config with rollback, proposals with diff and admin approval, three roles, hash-chained audit log.
 - **Auto AI Supervisor** (optional): a separate model reviews the state and files proposals; it never changes anything itself.

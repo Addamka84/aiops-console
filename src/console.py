@@ -45,6 +45,7 @@ import runtime
 import settings
 import sso
 import supervisor
+import inctree
 import topology
 from redact import redact
 from store import StoreError
@@ -881,6 +882,22 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
                  ungrounded_hosts=int(hd.get("ungrounded_hosts") or 0), dropped_known=int(hd.get("dropped_known") or 0), stats=stats,
                  events=store.inc_events(inc))
         return v
+
+    @app.get("/api/v1/incidents/{inc}/tree")
+    def incident_tree(inc: str, _: Actor = Depends(read)):
+        """Incidens-eletut fa (2.1): a riasztasok, az ugyek es a gyoker-hipotezis eszkozei a MAI topologia szerint (inctree.py)."""
+        hd = inc_head(inc)
+        try:
+            issues = inc_issues(400 * 24, [inc]).get(inc, [])
+        except (OSError, ValueError) as e:
+            raise HTTPException(502, vl_down(e))
+        try:
+            items = json.loads(hd.get("alert_items") or "[]")
+        except ValueError:
+            items = []
+        alerts = [str(x) for x in items if isinstance(x, (str, int))] if isinstance(items, list) and items else [str(hd.get("alert", "")).split("\n")[0]]
+        tree = inctree.build(topo_of(None), [a for a in alerts if a.strip()], issues, str(hd.get("root_hypothesis") or ""))
+        return dict(tree, topology_rev=store.revision_id("topology"), time=hd.get("_time"))
 
     @app.post("/api/v1/incidents/bulk/state")
     def incident_state_bulk(body: IncBulkStateIn, who: Actor = Depends(operator)):
