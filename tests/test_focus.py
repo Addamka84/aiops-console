@@ -117,6 +117,34 @@ class FocusTests(IsolatedTestCase):
         self.assertEqual(summary, s)
 
 
+KEA_JOB = {"kind": "incident", "alert_text": "[FIRING] GapOpnsenseKeaDhcpTruncated x1 Gap: OPNsense.internal / kea-dhcp4: 7 matching line(s) in 60 min",
+           "items": [{"text": "[FIRING] GapOpnsenseKeaDhcpTruncated x1 Gap: OPNsense.internal / kea-dhcp4: 7 matching line(s) in 60 min",
+                      "alert_labels": [{"alertname": "GapOpnsenseKeaDhcpTruncated", "host": "OPNsense.internal", "appname": "kea-dhcp4"}], "detector": None}]}
+
+
+class FocusRankTests(IsolatedTestCase):
+    """2.1: a lista cime az elso ugybol jon; 2.0.0-ban a DHCP-riasztas incidensenek cime 'NFS Domain Mapping Warning' lett."""
+
+    def test_related_issue_first_in_model_order(self):
+        issues = [issue("low", "NFS Domain Mapping Warning", ["homesrv"]), issue("low", "Kea DHCP truncated packets", ["OPNsense.internal"]),
+                  issue("low", "Kea lease file", ["OPNsense.internal"])]
+        out = guards.focus_rank(issues, guards.incident_anchors(KEA_JOB))
+        self.assertEqual([i["title"] for i in out], ["Kea DHCP truncated packets", "Kea lease file", "NFS Domain Mapping Warning"])
+        self.assertEqual([i["focus"] for i in out], ["alert", "alert", "other"])
+        self.assertNotIn("focus", issues[0])                                   # a bemenet nem modosul
+
+    def test_nothing_related_all_other(self):
+        issues = [issue("medium", "Home Assistant network failure", ["homeassistant"]), issue("low", "NFS Domain Mapping Warning", ["homesrv"])]
+        out = guards.focus_rank(issues, guards.incident_anchors(KEA_JOB))
+        self.assertEqual({i["focus"] for i in out}, {"other"})
+        self.assertEqual([i["title"] for i in out], [i["title"] for i in issues])   # sorrend es sulyossag valtozatlan
+        self.assertEqual([i["severity"] for i in out], ["medium", "low"])
+
+    def test_no_anchors_all_alert(self):
+        out = guards.focus_rank([issue("low", "a", ["x1"])], set())
+        self.assertEqual(out[0]["focus"], "alert")
+
+
 class ResolvedTests(IsolatedTestCase):
     def test_resolved_capped_low(self):
         out, notes = guards.guard_resolved([issue("medium", "Backup job failed", ["homesrv"], status="resolved")], [])

@@ -118,6 +118,23 @@ class IncidentApiTests(IsolatedTestCase):
         self.assertEqual(self.c.get(f"/api/v1/incidents/{I1}", headers=self.R).status_code, 502)
         self.assertEqual(self.c.post("/api/v1/incidents/bulk/state", headers=self.A, json={"ids": [I1], "state": "resolved"}).status_code, 502)
 
+    def test_title_comes_from_the_alert_related_issue(self):
+        # 2.1: a focus/rank mezo szerint; 2.1 elotti ugyeknel (mezo nelkul) a regi sorrend marad (lasd a fenti tesztet)
+        global ISSUES
+        saved = list(ISSUES)
+        try:
+            ISSUES[:] = [{"parent": I1, "title": "side thing", "severity": "high", "hosts": "x", "focus": "other", "rank": "0"},
+                         {"parent": I1, "title": "esx-02 second", "severity": "low", "hosts": "esx-02", "focus": "alert", "rank": "2"},
+                         {"parent": I1, "title": "esx-02 first", "severity": "low", "hosts": "esx-02", "focus": "alert", "rank": "1"},
+                         {"parent": I2, "title": "unrelated only", "severity": "medium", "hosts": "y", "focus": "other", "rank": "0"}]
+            j = {x["id"]: x for x in self.c.get("/api/v1/incidents", headers=self.R).json()}
+            self.assertEqual(j[I1]["title"], "esx-02 first")                 # kapcsolodo elol, azonos sulyossagnal a modell sorrendje
+            self.assertEqual(j[I2]["title"], "disk full on nas")             # egyik sem kapcsolodik: a riasztas a cim
+            d = self.c.get(f"/api/v1/incidents/{I1}", headers=self.R).json()
+            self.assertEqual([i["title"] for i in d["issues"]], ["esx-02 first", "esx-02 second", "side thing"])
+        finally:
+            ISSUES[:] = saved
+
     def test_list_hosts(self):
         j = self.c.get("/api/v1/incidents", headers=self.R).json()
         self.assertEqual(j[0]["hosts"], ["esx-02", "vm-app-06"])        # az ugyek hosztjai + a gyoker-hipotezis, egyszer

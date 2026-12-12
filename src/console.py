@@ -783,16 +783,21 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
                 "title": r.get("title", ""), "severity": r.get("severity", ""), "status": r.get("status", ""),
                 "hosts": [x.strip() for x in str(r.get("hosts", "")).split(",") if x.strip()],
                 "evidence": r.get("evidence", ""), "likely_cause": r.get("likely_cause", ""), "suggested_action": r.get("suggested_action", ""),
-                "cause_basis": r.get("cause_basis", ""), "cause_quote": r.get("cause_quote", "")})
+                "cause_basis": r.get("cause_basis", ""), "cause_quote": r.get("cause_quote", ""),
+                "focus": r.get("focus", ""), "rank": int(r["rank"]) if str(r.get("rank", "")).isdigit() else 999})
         for v in by.values():
-            v.sort(key=lambda i: -SEV_ORDER.get(i["severity"], -1))
+            # 2.1: elol a riasztashoz kapcsolodo ugy (focus), azon belul sulyossag, aztan a modell sorrendje (rank). A 2.1 elotti ugynek nincs
+            # focus/rank mezoje: ott a regi sorrend (sulyossag) marad.
+            v.sort(key=lambda i: (i["focus"] == "other", -SEV_ORDER.get(i["severity"], -1), i["rank"]))
         return by
 
     def inc_view(hd: dict[str, Any], issues: list[dict[str, Any]], meta: dict[str, Any] | None) -> dict[str, Any]:
         m = meta or {}
         top = issues[0] if issues else None
+        if top is not None and top.get("focus") == "other":     # egyik ugy sem a riasztasrol szol: a cim a riasztas, nem egy mellekes ugy
+            top = None
         return {"id": hd.get("id"), "time": hd.get("_time"), "alert": hd.get("alert", ""), "summary": str(hd.get("_msg", "")).removeprefix("[AI incident] "),
-                "title": (top or {}).get("title") or str(hd.get("alert", ""))[:120], "max_severity": hd.get("max_severity", ""),
+                "title": (top or {}).get("title") or str(hd.get("alert", "")).split("\n")[0][:120], "max_severity": hd.get("max_severity", ""),
                 "issue_count": int(hd.get("issue_count") or 0), "correlated_alerts": int(hd.get("correlated_alerts") or 1),
                 "root_hypothesis": hd.get("root_hypothesis", ""), "root_confidence": hd.get("root_confidence", ""),
                 "hosts": sorted({x for i in issues for x in i.get("hosts", [])} | ({str(hd["root_hypothesis"])} if hd.get("root_hypothesis") else set())),

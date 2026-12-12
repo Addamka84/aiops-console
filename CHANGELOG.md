@@ -4,6 +4,11 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.2] - 2026-12-12
+
+### Fixed
+- The title of an incident in the list could come from an issue unrelated to the alert. When the guards lowered every issue to the same severity, the order among them was arbitrary, so a DHCP alert got the title of an NFS warning from the same window. The issues of an incident are now ordered: issues related to the alert first (by the same names the focus guard uses), then by severity, then in the model's order. Each issue event stores `focus` (`alert` or `other`) and `rank`. If no issue is related to the alert, the title is the alert itself. Incidents from before this version keep the old order.
+
 ## [2.1.0-alpha.1] - 2026-12-12
 
 ### Added

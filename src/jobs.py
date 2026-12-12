@@ -15,7 +15,7 @@ import llm
 import alertev
 from alertev import alert_evidence, rule_evidence_query, rule_of
 from core import CFG, STATUS, iso, log, utcnow
-from guards import consistent_summary, detector_cap, ground_issues, guard_burst, guard_cause, guard_digest_level, guard_focus, guard_monitor_hosts, guard_resolved, guard_severity, guard_stale, incident_anchors, max_severity, thin_cap, timed_rows, vocabulary
+from guards import consistent_summary, detector_cap, ground_issues, guard_burst, guard_cause, guard_digest_level, guard_focus, focus_rank, guard_monitor_hosts, guard_resolved, guard_severity, guard_stale, incident_anchors, max_severity, thin_cap, timed_rows, vocabulary
 from llm import OllamaError, parse_output
 from notify import build_notification, send_notification, should_notify
 from prefilter import cut
@@ -200,7 +200,9 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
     side: list = []
     summary_in = out["summary"]
     if job["kind"] == "incident":
-        issues, side, summary_in, focus_notes = guard_focus(issues, incident_anchors(job, evidence), summary_in)
+        anchors = incident_anchors(job, evidence)
+        issues, side, summary_in, focus_notes = guard_focus(issues, anchors, summary_in)
+        issues = focus_rank(issues, anchors)
         guard_notes += focus_notes
         guard_counts["focus"] = len(focus_notes)
     result = {
@@ -355,12 +357,13 @@ def to_events(result: dict[str, Any]) -> list[dict[str, Any]]:
             head["root_hypothesis"] = str(c.get("root") or "")
             head["root_confidence"] = str(c.get("confidence", 0))
     events = [head]
-    for i in result["issues"]:
+    for rank, i in enumerate(result["issues"]):
         events.append({
             "_time": now, "_msg": f"[AI issue] [{i['severity']}] {i['title']} ({', '.join(map(str, i.get('hosts', [])))})",
             "pipeline": "ai", "kind": "issue", "parent": parent, "severity": i["severity"], "status": i.get("status", ""),
             "title": i["title"], "hosts": ", ".join(map(str, i.get("hosts", []))), "evidence": cut(i.get("evidence", ""), 400),
             "likely_cause": cut(i.get("likely_cause", ""), 400), "suggested_action": cut(i.get("suggested_action", ""), 400),
             "cause_basis": i.get("cause_basis", ""), "cause_quote": cut(i.get("cause_quote", ""), 200),
+            "rank": str(rank), **({"focus": i["focus"]} if i.get("focus") else {}),
         })
     return events

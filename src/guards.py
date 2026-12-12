@@ -447,6 +447,26 @@ def incident_anchors(job: dict[str, Any], evidence: dict[str, Any] | None = None
     return {a for a in anchors if a not in _FOCUS_STOP}
 
 
+def _related(i: dict[str, Any], anchors: set[str]) -> bool:
+    """Az ugy a riasztashoz kapcsolodik: a cime / bizonyiteka / hosztjai valamelyik horgony-nevet tartalmazzak."""
+    toks = _focus_tokens(" ".join([str(i.get("title", "")), str(i.get("evidence", ""))] + [str(h) for h in i.get("hosts", [])]))
+    hosts = {str(h).lower() for h in i.get("hosts", [])}
+    return bool(anchors & toks) or bool(anchors & hosts)
+
+
+def focus_rank(issues: Issues, anchors: set[str]) -> Issues:
+    """2.1: az incidens ugyeinek sorrendje: elol a riasztashoz kapcsolodok (a modell sorrendjeben), utana a tobbi. Minden ugy 'focus' mezot kap
+    ('alert' / 'other'); horgony nelkul mind 'alert' (nem dontheto el). A lista cime a sorrend elso ugyebol jon: 2.0.0-ban a vedelmek
+    altal egyforma sulyossagura allitott ugyek kozul veletlenszeru (a riasztastol fuggetlen) lett a cim, pl. egy DHCP-riasztase 'NFS Domain Mapping Warning'.
+    A sulyossagot es a tartalmat nem modositja."""
+    out = []
+    for i in issues:
+        j = dict(i)
+        j["focus"] = "alert" if not anchors or _related(i, anchors) else "other"
+        out.append(j)
+    return [i for i in out if i["focus"] == "alert"] + [i for i in out if i["focus"] == "other"]
+
+
 def guard_focus(issues: Issues, anchors: set[str], summary: str = "") -> tuple[Issues, Issues, str, Notes]:
     """Incidens-fokusz (2026-11-25: a HomeAssistantErrors-incidensbe a homenas2 RomM-adatbazis I/O-sora is bekerult): az incidens csak a
     riasztashoz kapcsolodo ugyeket jelenti. Kapcsolodo, ha a cime / bizonyiteka / hosztjai valamelyik horgony-nevet (incident_anchors)
@@ -456,11 +476,7 @@ def guard_focus(issues: Issues, anchors: set[str], summary: str = "") -> tuple[I
     -> (ugyek, kivett ugyek, osszefoglalo, megjegyzesek)"""
     if not anchors or not issues:
         return issues, [], summary, []
-    rel = []
-    for i in issues:
-        toks = _focus_tokens(" ".join([str(i.get("title", "")), str(i.get("evidence", ""))] + [str(h) for h in i.get("hosts", [])]))
-        hosts = {str(h).lower() for h in i.get("hosts", [])}
-        rel.append(bool(anchors & toks) or bool(anchors & hosts))
+    rel = [_related(i, anchors) for i in issues]
     if not any(rel):
         log("focus: no issue names the alert's host or service, output unchanged", key="guard_focus", event="guard.focus")
         return issues, [], summary, []
