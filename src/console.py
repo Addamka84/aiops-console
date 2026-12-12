@@ -101,6 +101,13 @@ class IncStateIn(BaseModel):
     owner: str | None = Field(None, max_length=80)
 
 
+class IncBulkStateIn(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=500)
+    state: str = Field(..., max_length=20)
+    owner: str | None = Field(None, max_length=80)
+    note: str = Field("", max_length=2000)
+
+
 class IncNoteIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000)
 
@@ -788,6 +795,7 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
                 "title": (top or {}).get("title") or str(hd.get("alert", ""))[:120], "max_severity": hd.get("max_severity", ""),
                 "issue_count": int(hd.get("issue_count") or 0), "correlated_alerts": int(hd.get("correlated_alerts") or 1),
                 "root_hypothesis": hd.get("root_hypothesis", ""), "root_confidence": hd.get("root_confidence", ""),
+                "hosts": sorted({x for i in issues for x in i.get("hosts", [])} | ({str(hd["root_hypothesis"])} if hd.get("root_hypothesis") else set())),
                 "state": m.get("state", "open"), "owner": m.get("owner", ""), "state_ts": m.get("ts"), "feedback": m.get("feedback")}
 
     def inc_check(inc: str) -> None:
@@ -868,6 +876,35 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
                  ungrounded_hosts=int(hd.get("ungrounded_hosts") or 0), dropped_known=int(hd.get("dropped_known") or 0), stats=stats,
                  events=store.inc_events(inc))
         return v
+
+    @app.post("/api/v1/incidents/bulk/state")
+    def incident_state_bulk(body: IncBulkStateIn, who: Actor = Depends(operator)):
+        """Tobb incidens allapota egy lepesben (pl. egy karbantartas vagy ujrainditas utan). Ismeretlen azonositonal semmi nem valtozik (422);
+        incidensenkent idovonal- es audit-bejegyzes; az opcionalis jegyzet minden megvaltozott incidensre felkerul."""
+        if body.state not in store.INC_STATES:
+            raise HTTPException(422, {"errors": [f"state must be one of {', '.join(store.INC_STATES)}"]})
+        ids = list(dict.fromkeys(body.ids))
+        bad = [i for i in ids if not isinstance(i, str) or not INC_ID_RX.match(i)]
+        if bad:
+            raise HTTPException(422, {"errors": [f"invalid incident id: {str(bad[0])[:60]}"]})
+        try:
+            found: set[str] = set()
+            for k in range(0, len(ids), 100):
+                part = ids[k:k + 100]
+                rows = vlogs.vl_query(f"_time:400d pipeline:ai kind:incident id:in({','.join(json.dumps(i) for i in part)}) | fields id | limit {len(part) * 5}",
+                                      timeout=20)
+                found |= {str(r.get("id", "")) for r in rows}
+        except (OSError, ValueError) as e:
+            raise HTTPException(502, vl_down(e))
+        unknown = [i for i in ids if i not in found]
+        if unknown:
+            raise HTTPException(422, {"errors": [f"unknown incident id(s): {', '.join(unknown[:5])}" + (" ..." if len(unknown) > 5 else "")]})
+        try:
+            res = store.inc_set_state_bulk(ids, body.state, who.name, None if body.owner is None else body.owner.strip(),
+                                           redact(body.note.strip()))
+        except StoreError as e:
+            raise HTTPException(422, {"errors": [str(e)]})
+        return {"ok": True, "state": body.state, "changed": len(res["changed"]), "unchanged": len(res["unchanged"])}
 
     @app.post("/api/v1/incidents/{inc}/state")
     def incident_state(inc: str, body: IncStateIn, who: Actor = Depends(operator)):

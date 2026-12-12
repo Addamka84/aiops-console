@@ -54,6 +54,7 @@ PROMPTS = {
               'Pick patterns that are clearly harmless, repetitive background chatter (routine info/debug messages, periodic status, cloud polling) and suggest ONE regex per group of similar patterns. '
               'Set "task" to "noise", "refs" to the refs of the items the regex is meant to silence, and "regex" to a SIMPLE Python regular expression (a literal part of the message, escaped; no nested quantifiers, no ".*" alone). '
               'In the templates every number is shown as <N>; the regex is matched against the template as shown, so write numeric parts as (<N>|\\d+) or .* (a bare \\d+ does not match <N>). '
+              'Cover every variant of the message: replace the variable parts (names, titles, device ids, paths) with .* instead of copying them from one template, and end the regex at the last fixed word. '
               'Anchor the regex to the source: include a distinctive part of the logger / component / service name from the template (e.g. "dreame_vacuum\\.dreame\\.map\\] Request map data") so it cannot match other services; a bare generic phrase such as "GET /status" is too broad. '
               'NEVER suggest silencing anything that looks like an error, failure, warning about data/disk/security, crash or out-of-memory. When unsure, do not suggest it. Severity "info".',
     "incident_review": _BASE + 'Task "incident_review": the input "items" are recent AI-triaged incidents (ref, alert, summary, correlated_alerts, root_hypothesis, root_confidence, ungrounded_hosts, issues with evidence and likely_cause); read the "notes" field first. '
@@ -489,12 +490,20 @@ _NESTED_ALT = re.compile(r"\([^()]*\|[^()]*\)\s*[+*{]")      # (a|aa)+ , (\w|\d)
 _NUM_RX = re.compile(r"(?<!\\)(?:\\d\+|\[0-9\]\+)")
 
 
+_NUM_ALT_RX = re.compile(r"\((?:\?:)?<N>\|\\d\+\)")     # a mar helyes alternacio: (<N>|\d+) vagy (?:<N>|\d+)
+_NUM_ALT = r"(?:<N>|\d+)"
+
+
 def normalize_noise_regex(rx: Any) -> Any:
     """A sablonokban a szamok <N> helyorzok, a nyers sorokban szamok: a zajlista ugyanazt a regexet mindkettore alkalmazza (a meglevo szabalyok is
-    '(<N>|\\d+)'-t hasznalnak). A modell \\d+ / [0-9]+ reszeit ezert (?:<N>|\\d+)-ra irjuk at (csak ha a regex meg nem tartalmaz <N>-t)."""
-    if not isinstance(rx, str) or "<N>" in rx:
+    '(<N>|\\d+)'-t hasznalnak). A modell \\d+ / [0-9]+ reszeit ES a puszta <N>-t ezert (?:<N>|\\d+)-ra irjuk at: a puszta <N> csak a sablonra
+    illeszkedne, a nyers sorra nem (2.0.0-ban igy jottek hatastalan javaslatok). A mar helyes alternacio valtozatlan marad."""
+    if not isinstance(rx, str):
         return rx
-    return _NUM_RX.sub(lambda m: r"(?:<N>|\d+)", rx)
+    parts = _NUM_ALT_RX.split(rx)
+    alts = _NUM_ALT_RX.findall(rx)
+    out = [_NUM_RX.sub("\x00", p.replace("<N>", "\x00")).replace("\x00", _NUM_ALT) for p in parts]   # \x00: egyszeri csere (a beszurt \d+ ne cserelodjon ujra)
+    return "".join(x for pair in zip(out, alts + [""]) for x in pair)
 
 
 def _tmatch(c: re.Pattern[str], template: str) -> bool:
@@ -568,6 +577,49 @@ def _ref_idents(ref_texts: Iterable[object]) -> list[str]:
     return out[:3]
 
 
+NOISE_ANCHOR_MIN = 12              # ennyi karakteres szo szerinti resz kell a "tul szuk" vizsgalathoz (rovidebbel a csalad tul tag lenne)
+
+
+def literal_anchor(rx: str) -> str:
+    """A regex leghosszabb szo szerinti (literal) resze, pl. 'plex.*Generated new chapter thumbnails for .*' -> 'Generated new chapter thumbnails for '.
+    Karakterosztaly, csoport, metakarakter es escape-elt osztaly (\\d, \\s) megszakitja; a kvantoralt utolso karakter (x*, x?, x{..}) kimarad."""
+    runs, cur, i = [], "", 0
+    while i < len(rx):
+        ch = rx[i]
+        if ch == "\\" and i + 1 < len(rx):
+            nx = rx[i + 1]
+            if nx.isalnum():          # \d \s \w \b ...: nem literal
+                runs.append(cur)
+                cur = ""
+            else:
+                cur += nx
+            i += 2
+            continue
+        if ch == "[":                 # karakterosztaly: atugorjuk a zaro ]-ig
+            runs.append(cur)
+            cur = ""
+            j = i + 1
+            while j < len(rx) and rx[j] != "]":
+                j += 2 if rx[j] == "\\" else 1
+            i = j + 1
+            continue
+        if ch in "*?{":
+            cur = cur[:-1]
+            runs.append(cur)
+            cur = ""
+            if ch == "{":
+                i = rx.find("}", i) + 1 or len(rx)
+                continue
+        elif ch in ".^$+()|":
+            runs.append(cur)
+            cur = ""
+        else:
+            cur += ch
+        i += 1
+    runs.append(cur)
+    return max(runs, key=len).strip() if runs else ""
+
+
 def noise_scan(rx: str, ref_texts: Sequence[str], hours: int = NOISE_SCAN_HOURS,
                now: dt.datetime | None = None) -> dict[str, Any] | None:
     """A javasolt zaj-regex hatasa az ELO naplon: a hivatkozott forras(ok) (azonosito) elmult `hours` oranyi sablonjaira lefuttatva, ugyanazzal a
@@ -590,7 +642,13 @@ def noise_scan(rx: str, ref_texts: Sequence[str], hours: int = NOISE_SCAN_HOURS,
     refset = {str(t) for t in ref_texts}
     matched = [r for r in rows if _tmatch(c, f"{r['host']} | {r['ident']} | {r['tmpl']}")]
     coll = sorted((r for r in matched if f"{r['host']} | {r['ident']} | {r['tmpl']}" not in refset), key=lambda r: -r["hits"])
+    # 2.1: tul szuk? Ugyanannak az uzenetnek (a regex leghosszabb szo szerinti resze) azon sorai, amelyeket a regex NEM fed le
+    # (2.0.0-ban a Plex-javaslat a heti ~16 000 sorbol kb. 640-et fogott, mert a cim vegen szamot vart).
+    anchor = literal_anchor(rx)
+    seen = {id(r) for r in matched}
+    fam = [r for r in rows if id(r) not in seen and anchor in f"{r['host']} | {r['ident']} | {r['tmpl']}"] if len(anchor) >= NOISE_ANCHOR_MIN else []
     return {"hours": hours, "lines": sum(r["hits"] for r in matched), "templates": len(matched), "hosts": len({r["host"] for r in matched}),
+            "anchor": anchor if len(anchor) >= NOISE_ANCHOR_MIN else "", "uncovered_templates": len(fam), "uncovered_lines": sum(r["hits"] for r in fam),
             "refs": len(ref_texts), "refs_matched": sum(1 for t in ref_texts if _tmatch(c, str(t))),
             "collateral": [{"text": prefilter.cut(f"{r['host']} | {r['ident']} | {r['tmpl']}", 200), "hits": r["hits"], "level": r["level"]} for r in coll[:5]],
             "collateral_templates": len(coll), "collateral_lines": sum(r["hits"] for r in coll), "truncated": truncated}
@@ -605,7 +663,7 @@ def noise_scan_verdict(sc: dict[str, Any] | None) -> str | None:
             return f"it also matches an error-like line of the same source in the last {sc['hours'] // 24} days (needs human review): {col['text'][:90]}"
     if sc["collateral_templates"] > NOISE_SCAN_MAX_COLLATERAL:
         return f"too broad: it also matches {sc['collateral_templates']} other templates of the same source in the last {sc['hours'] // 24} days"
-    return None
+    return None   # 2.1: a "tul szuk" (uncovered_*) NEM elutasitas: a szukites lehet szandekos (pl. avahi veth igen, a valodi interfesz nem); a megjegyzesben latszik
 
 
 def scan_text(sc: dict[str, Any] | None) -> str:
@@ -614,6 +672,9 @@ def scan_text(sc: dict[str, Any] | None) -> str:
         return "7-day scan: not available"
     t = (f"7-day scan: {sc['lines']} line(s) in {sc['templates']} template(s) on {sc['hosts']} host(s); covers {sc['refs_matched']}/{sc['refs']} referenced pattern(s); "
          f"{sc['collateral_templates']} other template(s) of the same source ({sc['collateral_lines']} line(s))")
+    if sc.get("uncovered_templates"):
+        t += (f"; {sc['uncovered_lines']} line(s) in {sc['uncovered_templates']} other template(s) of the same message not covered"
+              + (" (MAY BE TOO NARROW: covers less than half)" if sc["uncovered_lines"] > sc["lines"] else ""))
     if sc["collateral"]:
         t += f", e.g. {sc['collateral'][0]['text'][:100]}"
     return t + (" [partial: row limit reached]" if sc.get("truncated") else "")
@@ -670,6 +731,7 @@ def parse_report(content: Any, task: str = "overview", ctx: dict[str, Any] | Non
                 rejected.append({"task": task, "title": f["title"], "regex": f["regex"], "reason": reason})
                 continue
             f["noise_scan"] = scan
+            f["ref_texts"] = [known[r] for r in f["refs"]]     # a hasonlo-javaslat szureshez (make_proposals)
             f["severity"] = "info"
         elif task == "coverage_gap":
             items = ctx.get("refs", {})
@@ -813,6 +875,27 @@ def make_proposals(store: Store, findings: Iterable[dict[str, Any]],
             t = _parse_ts(p.get("decided_ts"))
             if t is None or (now - t).days < REJECTED_COOLDOWN_DAYS:
                 blocked.add(m.group(1))
+    # 2.1: hasonlo zaj-javaslat (mas regex, ugyanaz a minta) sem jon ujra. A fuggo 'known' javaslatok (barkie) es a supervisor 30 napon belul
+    # elutasitott javaslatainak HOZZAADOTT zaj-regexei: ha barmelyik illeszkedik az uj javaslat hivatkozott sablonjaira, az uj kimarad.
+    cur_noise = set(((store.current("known") or {"content": {}})["content"] or {}).get("noise", []))
+    prior: list[tuple[int | None, str, re.Pattern[str]]] = []
+    for p in store.proposals(None, 500):
+        if p["key"] != "known":
+            continue
+        if p["status"] == "pending":
+            how = "pending"
+        elif p["status"] == "rejected" and p["author"] == PROPOSAL_AUTHOR:
+            t = _parse_ts(p.get("decided_ts"))
+            if t is not None and (now - t).days >= REJECTED_COOLDOWN_DAYS:
+                continue
+            how = "recently rejected"
+        else:
+            continue
+        for rx in set(((p.get("content") or {}).get("noise") or [])) - cur_noise:
+            try:
+                prior.append((p["id"], how, re.compile(rx)))
+            except (re.error, TypeError):
+                continue
     # a coverage_gap (hianyzo riasztas) erosebb, mint a zaj-javaslat
     cands = sorted((f for f in findings if f["task"] in ("coverage_gap", "noise")), key=lambda f: (f["task"] != "coverage_gap", core.SEVERITIES.index(f["severity"]) if f["severity"] in core.SEVERITIES else 9))
     created: list = []
@@ -855,6 +938,11 @@ def make_proposals(store: Store, findings: Iterable[dict[str, Any]],
         if fp in blocked:
             skipped.append({"title": title, "reason": "already proposed (pending, approved or recently rejected)"})
             continue
+        if f["task"] == "noise":
+            same = next(((pid, how) for pid, how, c in prior if any(_tmatch(c, str(t)) for t in f.get("ref_texts", []))), None)
+            if same:
+                skipped.append({"title": title, "reason": f"a {same[1]} proposal (#{same[0]}) already covers the same pattern"})
+                continue
         if doc == cur:
             skipped.append({"title": title, "reason": "already in the configuration"})
             continue
@@ -864,6 +952,8 @@ def make_proposals(store: Store, findings: Iterable[dict[str, Any]],
         comment = f"[sup:{fp}] Supervisor {f['task']}: {redact(f['title'])}. {what}. {redact(f['detail'])}"
         pid = store.add_proposal(key, doc, PROPOSAL_AUTHOR, comment, store.revision_id(key))
         blocked.add(fp)
+        if f["task"] == "noise":
+            prior.append((pid, "pending", re.compile(f["regex"])))
         created.append({"id": pid, "key": key, "title": title})
     return created, skipped
 

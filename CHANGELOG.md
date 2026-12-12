@@ -1,8 +1,20 @@
 # Changelog
 
 All notable changes of aiops-console. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
-versions follow [SemVer](https://semver.org/): pre-releases `2.0.0-alpha.N` and `2.0.0-rc.N`, then `2.0.0`. The release job publishes the entry of a tag as its
+versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
+
+## [2.1.0-alpha.1] - 2026-12-12
+
+### Added
+- Incidents: select several incidents and change their state in one step, for example after a maintenance or a host move. `POST /api/v1/incidents/bulk/state` with `ids` (1 to 500), `state`, an optional `owner` and an optional `note` that is added to each changed incident (operator role). Nothing changes if an id is unknown. Each incident gets its own timeline and audit entry, marked as bulk; incidents already in the target state are left alone and counted as `unchanged`.
+- Incidents page: a check box per row, "select all" for the current view, and a host filter. `GET /api/v1/incidents` returns the `hosts` of each incident (the hosts of its issues and the root hypothesis).
+- Supervisor noise proposals: the 7-day scan also counts the lines of the same message (the longest literal part of the regex) that the regex leaves uncovered. The proposal comment shows them and marks the regex as possibly too narrow when it covers less than half. This is not a rejection, because a narrow regex can be intended.
+
+### Fixed
+- Supervisor: a noise regex that is different but silences the same pattern as a pending proposal (from anyone) or a proposal rejected in the last 30 days is no longer filed again. Before, only an identical regex was held back, and the same pattern could arrive as four proposals.
+- Supervisor: a bare `<N>` in a model-written noise regex is rewritten to `(?:<N>|\d+)`. The bare placeholder matched the stored pattern but not the real log lines, so the approved rule had no effect on the live log.
+- The noise prompt asks the model to replace variable parts of the message (names, titles, ids) with `.*`, so one regex covers every variant.
 
 ## [2.0.0] - 2026-12-12
 

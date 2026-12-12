@@ -386,9 +386,16 @@ class NoiseTests(Base):
         n = supervisor.normalize_noise_regex
         self.assertEqual(n(r"shellypro3em-\d+ changed"), r"shellypro3em-(?:<N>|\d+) changed")
         self.assertEqual(n(r"a [0-9]+ b \d+"), r"a (?:<N>|\d+) b (?:<N>|\d+)")
-        self.assertEqual(n(r"x (<N>|\d+) y"), r"x (<N>|\d+) y")             # mar tartalmaz <N>-t: valtozatlan
+        self.assertEqual(n(r"x (<N>|\d+) y"), r"x (<N>|\d+) y")             # a helyes alternacio valtozatlan
+        self.assertEqual(n(r"x (?:<N>|\d+) y \d+"), r"x (?:<N>|\d+) y (?:<N>|\d+)")   # ... a regex tobbi resze attol meg normalizalodik
         self.assertEqual(n(r"literal \\d+ stays"), r"literal \\d+ stays")    # escape-elt backslash + d: nem szamosztaly
         self.assertEqual(n(r"no digits here at all"), r"no digits here at all")
+        # 2.1: a puszta <N> csak a sablonra illeszkedne, a nyers sorra nem (az ESPresense-javaslatok 2.0.0-ban)
+        rx = n(r"\[<N>:<N>:<N> INF\] Device .* deleted via auto-cleanup")
+        self.assertEqual(rx, r"\[(?:<N>|\d+):(?:<N>|\d+):(?:<N>|\d+) INF\] Device .* deleted via auto-cleanup")
+        import re
+        self.assertTrue(re.search(rx, "[<N>:<N>:<N> INF] Device apple:<N> deleted via auto-cleanup"))      # sablon
+        self.assertTrue(re.search(rx, "[12:04:59 INF] Device 1234 (unnamed) deleted via auto-cleanup"))    # nyers sor
 
     def test_regex_matching_an_error_among_unreferenced_findings_is_rejected(self):
         add_findings(self.store, [{"tmpl": "INFO [supervisor.docker.manager] Exporting image failed to start <N>", "level": "info"}])
@@ -789,6 +796,30 @@ class NoiseScanTests(Base):
         sc = supervisor.noise_scan(r"avahi-daemon.*Withdrawing address record", [AV_REF])
         self.assertIn("too broad", supervisor.noise_scan_verdict(sc))
 
+    def test_literal_anchor(self):
+        a = supervisor.literal_anchor
+        self.assertEqual(a(r"plex.*Generated new chapter thumbnails for .*(?:<N>|\d+).."), "Generated new chapter thumbnails for")
+        self.assertEqual(a(r"\[(?:<N>|\d+):(?:<N>|\d+) INF\] Device .* deleted via auto-cleanup"), "deleted via auto-cleanup")
+        self.assertEqual(a(r"avahi-daemon.*Withdrawing address record for .* on veth"), "Withdrawing address record for")
+        self.assertEqual(a(r"[0-9]+ abcd?"), "abc")                           # osztaly, kvantor: a kvantoralt karakter kimarad
+        self.assertEqual(a(r"ab{2,3}cdef"), "cdef")
+        self.assertEqual(a(r"foo\.bar\d+"), "foo.bar")                        # escape-elt pont literal, \d nem
+
+    def test_too_narrow_regex_is_flagged(self):
+        # 2.1: a 2.0.0-s Plex-javaslat a cim vegen szamot vart: a heti sorok kis reszet fogta
+        ref = "homesrv3 | plex | Generated new chapter thumbnails for Movie <N>.."
+        self.vl([av_row("Generated new chapter thumbnails for Movie <N>..", 10, host="homesrv3", ident="plex"),
+                 av_row("Generated new chapter thumbnails for Another Title..", 50, host="homesrv3", ident="plex"),
+                 av_row("Library scan finished", 5, host="homesrv3", ident="plex")])
+        sc = supervisor.noise_scan(r"plex \| Generated new chapter thumbnails for .*(?:<N>|\d+)", [ref])
+        self.assertEqual((sc["lines"], sc["uncovered_templates"], sc["uncovered_lines"]), (10, 1, 50))
+        self.assertIsNone(supervisor.noise_scan_verdict(sc))                   # nem elutasitas (a szukites lehet szandekos), de a megjegyzesben latszik
+        self.assertIn("50 line(s) in 1 other template(s) of the same message not covered (MAY BE TOO NARROW", supervisor.scan_text(sc))
+        sc = supervisor.noise_scan(r"plex \| Generated new chapter thumbnails for", [ref])
+        self.assertEqual((sc["lines"], sc["uncovered_lines"]), (60, 0))       # az altalanos regex az egesz csaladot lefedi
+        self.assertIsNone(supervisor.noise_scan_verdict(sc))
+        self.assertNotIn("not covered", supervisor.scan_text(sc))
+
     def test_unsafe_source_identifier_is_not_queried(self):
         queries = self.vl([])
         self.assertIsNone(supervisor.noise_scan(AV_RX_STRICT, ['homesrv | evil") | delete | Withdrawing address record for <N> on veth<ID>.']))
@@ -877,6 +908,36 @@ class ProposeTests(CoverageBase):
         self.store.decide(first[1]["id"], True, "admin")         # jovahagyva
         self.go()
         self.assertEqual(len(self.mine()), n)                    # elutasitott (30 napig) es jovahagyott sem jon vissza
+
+    def test_similar_noise_regex_is_not_proposed_again(self):
+        # 2.1: 2.0.0-ban negy kulonbozo regex jott ugyanarra a mintara (ESPresense), mert a dedup csak a pontosan azonos regexet nezte
+        self.go(noise=True, gap=False)
+        first = self.mine()
+        self.assertEqual(len(first), 1)
+        other = dict(self.noise, regex=r"supervisor\.docker\.manager\] Exporting image .*addon-diyhue", title="Same chatter, other regex")
+        r = self.go(model=Dispatch({"noise": [other], "coverage_gap": []}))
+        self.assertEqual(len(self.mine()), 1)
+        self.assertIn(f"pending proposal (#{first[0]['id']}) already covers", r["proposals_skipped"][0]["reason"])
+        self.store.decide(first[0]["id"], False, "admin")
+        r = self.go(model=Dispatch({"noise": [other], "coverage_gap": []}))
+        self.assertEqual(len(self.mine()), 1)
+        self.assertIn("recently rejected proposal", r["proposals_skipped"][0]["reason"])
+        import datetime as dt
+        self.go(model=Dispatch({"noise": [other], "coverage_gap": []}), now=core.utcnow() + dt.timedelta(days=31))
+        self.assertEqual(len(self.mine()), 2)                    # a 30 napos szunet utan ujra beadhato
+
+    def test_similar_noise_regexes_in_one_run_give_one_proposal(self):
+        other = dict(self.noise, regex=r"supervisor\.docker\.manager\] Exporting image .*addon-diyhue", title="Same chatter, other regex")
+        r = self.go(model=Dispatch({"noise": [self.noise, other], "coverage_gap": []}))
+        self.assertEqual(len(r["proposals"]), 1)
+        self.assertIn("already covers the same pattern", r["proposals_skipped"][0]["reason"])
+
+    def test_a_pending_human_proposal_also_counts(self):
+        cur = self.store.current("known")["content"]
+        self.store.add_proposal("known", dict(cur, noise=list(cur.get("noise", [])) + [r"Exporting image .*addon-diyhue to /data"]), "read:claude", "manual", self.store.revision_id("known"))
+        r = self.go(noise=True, gap=False)
+        self.assertEqual(self.mine(), [])
+        self.assertIn("pending proposal", r["proposals_skipped"][0]["reason"])
 
     def test_rejected_proposal_comes_back_after_30_days(self):
         self.go(noise=True, gap=False)

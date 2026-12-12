@@ -116,6 +116,47 @@ class IncidentApiTests(IsolatedTestCase):
         vlogs.vl_query = boom
         self.assertEqual(self.c.get("/api/v1/incidents", headers=self.R).status_code, 502)
         self.assertEqual(self.c.get(f"/api/v1/incidents/{I1}", headers=self.R).status_code, 502)
+        self.assertEqual(self.c.post("/api/v1/incidents/bulk/state", headers=self.A, json={"ids": [I1], "state": "resolved"}).status_code, 502)
+
+    def test_list_hosts(self):
+        j = self.c.get("/api/v1/incidents", headers=self.R).json()
+        self.assertEqual(j[0]["hosts"], ["esx-02", "vm-app-06"])        # az ugyek hosztjai + a gyoker-hipotezis, egyszer
+        self.assertEqual(j[1]["hosts"], [])
+
+    def test_bulk_state_note_timeline_and_audit(self):
+        self.c.post(f"/api/v1/incidents/{I2}/state", headers=self.A, json={"state": "acknowledged"})
+        r = self.c.post("/api/v1/incidents/bulk/state", headers=self.A,
+                        json={"ids": [I1, I2, I1], "state": "resolved", "owner": "ops", "note": "homesrv move, token=abc123secret"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["changed"], r.json()["unchanged"]), (2, 0))       # a duplikalt id egyszer szamit
+        for inc, frm in ((I1, "open"), (I2, "acknowledged")):
+            j = self.c.get(f"/api/v1/incidents/{inc}", headers=self.R).json()
+            self.assertEqual((j["state"], j["owner"]), ("resolved", "ops"))
+            st = [e for e in j["events"] if e["kind"] == "state"][-1]["body"]
+            self.assertEqual((st["from"], st["to"], st["bulk"]), (frm, "resolved", True))
+            notes = [e["body"]["text"] for e in j["events"] if e["kind"] == "note"]
+            self.assertEqual(len(notes), 1)
+            self.assertNotIn("abc123secret", notes[0])                            # titokszures a kozos jegyzeten
+        audit = [a for a in self.c.get("/api/v1/audit", headers=self.A).json() if a["action"] == "incident.state" and "(bulk)" in a["detail"]]
+        self.assertEqual(len(audit), 2)                                           # incidensenkent egy audit-sor
+        r = self.c.post("/api/v1/incidents/bulk/state", headers=self.A, json={"ids": [I1, I2], "state": "resolved"})
+        self.assertEqual((r.json()["changed"], r.json()["unchanged"]), (0, 2))       # mar lezarva: nem ir ujra
+        self.assertEqual(self.c.get("/api/v1/incidents?state=unresolved", headers=self.R).json(), [])
+
+    def test_bulk_validation_and_roles(self):
+        ok = {"ids": [I1], "state": "resolved"}
+        self.assertEqual(self.c.post("/api/v1/incidents/bulk/state", headers=self.R, json=ok).status_code, 403)
+        self.assertEqual(self.c.post("/api/v1/incidents/bulk/state", json=ok).status_code, 401)
+        self.assertEqual(self.c.post("/api/v1/incidents/bulk/state", headers=self.A, json={"ids": [I1], "state": "closed"}).status_code, 422)
+        self.assertEqual(self.c.post("/api/v1/incidents/bulk/state", headers=self.A, json={"ids": [], "state": "resolved"}).status_code, 422)
+        self.assertEqual(self.c.post("/api/v1/incidents/bulk/state", headers=self.A, json={"ids": ["bad id"], "state": "resolved"}).status_code, 422)
+        self.assertEqual(self.c.post("/api/v1/incidents/bulk/state", headers=self.A,
+                                     json={"ids": [f"incident-2026-11-0{i}T00:00:00Z" for i in range(1, 8)] * 80, "state": "resolved"}).status_code, 422)
+        # ismeretlen azonosito: semmi nem valtozik (a lista ervenyes elemei sem)
+        r = self.c.post("/api/v1/incidents/bulk/state", headers=self.A, json={"ids": [I1, "incident-2026-01-01T00:00:00Z"], "state": "resolved"})
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("incident-2026-01-01T00:00:00Z", r.text)
+        self.assertEqual(self.c.get(f"/api/v1/incidents/{I1}", headers=self.R).json()["state"], "open")
 
 
 class EventTests(IsolatedTestCase):

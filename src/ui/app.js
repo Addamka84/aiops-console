@@ -217,7 +217,8 @@ function resultCard(title, r) {
 }
 // ---------------------------------------------------------------- incidents (list, timeline, state, notes, feedback)
 S.inc = { hours: 168, state: 'unresolved', list: null, quality: null, sel: null, detail: null, error: '', note: '', owner: '',
-  fb: { root_cause: 'correct', severity: 'right', grouping: 'right', comment: '' } };
+  fb: { root_cause: 'correct', severity: 'right', grouping: 'right', comment: '' },
+  host: '', picked: new Set(), bulkOwner: '', bulkNote: '' };
 const INC_STATE_CLS = { open: 'b-pending', acknowledged: 'b-ok', resolved: 'b-approved' };
 const FB_OPTS = { root_cause: [['correct', 'Root cause correct'], ['wrong', 'Root cause wrong'], ['unsure', 'Not sure'], ['n/a', 'No root cause given']],
   severity: [['right', 'Severity right'], ['too_high', 'Severity too high'], ['too_low', 'Severity too low']],
@@ -230,6 +231,21 @@ async function loadIncList() {
       api('GET', '/api/v1/incidents/quality?days=30')]);
     x.error = '';
   } catch (e) { x.error = e.message; x.list = x.list || []; }
+  const ids = new Set((x.list || []).map((i) => i.id));      // a kijeloles csak a listaban levo incidensekre maradhat
+  for (const id of [...x.picked]) if (!ids.has(id)) x.picked.delete(id);
+}
+const incShown = () => (S.inc.list || []).filter((i) => !S.inc.host || (i.hosts || []).includes(S.inc.host));
+async function incBulk(state, label) {
+  const x = S.inc, ids = [...x.picked];
+  if (!ids.length || !confirm(label + ' ' + ids.length + ' incident(s)?' + (x.bulkNote.trim() ? ' The note is added to each.' : ''))) return;
+  const body = { ids, state, note: x.bulkNote.trim() };
+  if (x.bulkOwner.trim()) body.owner = x.bulkOwner.trim();
+  try {
+    const r = await api('POST', '/api/v1/incidents/bulk/state', body);
+    toast(label + ': ' + r.changed + ' changed' + (r.unchanged ? ', ' + r.unchanged + ' already ' + state : ''));
+    x.picked.clear(); x.bulkNote = '';
+  } catch (e) { toast(e.message, true); return; }
+  await loadIncList(); await loadIncDetail(); drawInc();
 }
 async function loadIncDetail() {
   const x = S.inc;
@@ -305,8 +321,23 @@ function incDetailEl(d) {
     actions);
 }
 function drawInc() {
-  const x = S.inc, q = x.quality;
-  const rows = (x.list || []).map((i) => h('tr', { class: i.id === x.sel ? 'sel' : '', style: 'cursor:pointer', onclick: () => incSelect(i.id) },
+  const x = S.inc, q = x.quality, op = canOperate();
+  const hosts = [...new Set((x.list || []).flatMap((i) => i.hosts || []))].sort();
+  if (x.host && !hosts.includes(x.host)) x.host = '';      // a szuro hosztja kikerult a listabol (pl. allapotvaltas utan)
+  const shown = incShown();
+  const allPicked = shown.length > 0 && shown.every((i) => x.picked.has(i.id));
+  const pickBox = (i) => h('td', { onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', checked: x.picked.has(i.id), 'aria-label': 'select incident',
+    onchange: (e) => { if (e.target.checked) x.picked.add(i.id); else x.picked.delete(i.id); drawInc(); } }));
+  const bulkBar = op && x.picked.size ? h('div', { class: 'row note', style: 'margin:8px 0' },
+    h('b', {}, x.picked.size + ' selected'),
+    h('input', { placeholder: 'owner (optional)', value: x.bulkOwner, style: 'width:150px', oninput: (e) => { x.bulkOwner = e.target.value; } }),
+    h('input', { class: 'grow', placeholder: 'Note for each (optional), e.g. homesrv move', value: x.bulkNote, oninput: (e) => { x.bulkNote = e.target.value; } }),
+    h('button', { class: 'btn primary', onclick: () => incBulk('resolved', 'Resolve') }, 'Resolve'),
+    h('button', { class: 'btn', onclick: () => incBulk('acknowledged', 'Acknowledge') }, 'Acknowledge'),
+    h('button', { class: 'btn', onclick: () => incBulk('open', 'Reopen') }, 'Reopen'),
+    h('button', { class: 'btn', onclick: () => { x.picked.clear(); drawInc(); } }, 'Clear')) : null;
+  const rows = shown.map((i) => h('tr', { class: i.id === x.sel ? 'sel' : '', style: 'cursor:pointer', onclick: () => incSelect(i.id) },
+    op ? pickBox(i) : null,
     h('td', { class: 'nowrap small' }, fmtTime(i.time)), h('td', {}, sevBadge(i.max_severity || 'info')),
     h('td', {}, i.title, i.root_hypothesis ? h('div', { class: 'muted small' }, 'root hypothesis: ' + i.root_hypothesis) : null),
     h('td', { class: 'num' }, i.correlated_alerts), h('td', {}, h('span', { class: 'badge ' + (INC_STATE_CLS[i.state] || 'b-unknown') }, i.state), i.owner ? h('div', { class: 'muted small' }, i.owner) : null),
@@ -328,8 +359,14 @@ function drawInc() {
           [['unresolved', 'Not resolved'], ['all', 'All'], ['open', 'Open'], ['acknowledged', 'Acknowledged'], ['resolved', 'Resolved']].map(([v, l]) => h('option', { value: v, selected: v === x.state }, l))),
         h('select', { onchange: async (e) => { x.hours = Number(e.target.value); await loadIncList(); drawInc(); } },
           [[24, 'Last 24 h'], [168, 'Last 7 days'], [720, 'Last 30 days']].map(([v, l]) => h('option', { value: v, selected: v === x.hours }, l))),
-        h('span', { class: 'muted small' }, (x.list || []).length + ' incident(s)')),
-      rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Severity', 'Incident', 'Alerts', 'State', 'Feedback'].map((t) => h('th', {}, t)))), h('tbody', {}, rows))
+        h('select', { title: 'Only incidents that touch this host', onchange: (e) => { x.host = e.target.value; const vis = new Set(incShown().map((i) => i.id)); for (const id of [...x.picked]) if (!vis.has(id)) x.picked.delete(id); drawInc(); } },
+          h('option', { value: '', selected: !x.host }, 'All hosts'), hosts.map((v) => h('option', { value: v, selected: v === x.host }, v))),
+        h('span', { class: 'muted small' }, shown.length + ' incident(s)' + (shown.length !== (x.list || []).length ? ' of ' + (x.list || []).length : ''))),
+      bulkBar,
+      rows.length ? h('table', {}, h('thead', {}, h('tr', {},
+        op ? h('th', {}, h('input', { type: 'checkbox', checked: allPicked, title: 'Select every incident in this view', 'aria-label': 'select all',
+          onchange: (e) => { for (const i of shown) { if (e.target.checked) x.picked.add(i.id); else x.picked.delete(i.id); } drawInc(); } })) : null,
+        ['Time', 'Severity', 'Incident', 'Alerts', 'State', 'Feedback'].map((t) => h('th', {}, t)))), h('tbody', {}, rows))
         : h('p', { class: 'muted' }, 'No incidents in this view.')),
   ]);
 }

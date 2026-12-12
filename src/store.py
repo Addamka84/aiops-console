@@ -483,6 +483,36 @@ class Store:
             self._audit(actor, "incident.state", f"{inc}: {cur['state']} -> {state}" + (f", owner {owner}" if "owner" in body else ""))
             self.db.commit()
 
+    def inc_set_state_bulk(self, incs: Iterable[str], state: str, actor: str, owner: str | None = None,
+                           note: str = "") -> dict[str, list[str]]:
+        """Tobb incidens allapota egy tranzakcioban (pl. egy karbantartas utan). Incidensenkent ugyanaz az idovonal- es audit-bejegyzes, mint
+        az egyesevel valtasnal; a mar a cel-allapotban levo (es tulajdonos-valtozas nelkuli) incidens kimarad. Az opcionalis jegyzet minden
+        megvaltozott incidensre felkerul. -> {"changed": [...], "unchanged": [...]}"""
+        if state not in self.INC_STATES:
+            raise StoreError(f"state must be one of {', '.join(self.INC_STATES)}")
+        changed: list[str] = []
+        unchanged: list[str] = []
+        with self.lock:
+            for inc in dict.fromkeys(incs):
+                cur = self._inc_row(inc, actor)
+                new_owner = cur["owner"] if owner is None else owner
+                if cur["state"] == state and new_owner == cur["owner"]:
+                    unchanged.append(inc)
+                    continue
+                ts = now_iso()
+                self.db.execute("UPDATE inc_state SET state=?, owner=?, ts=?, actor=? WHERE inc=?", (state, new_owner, ts, actor, inc))
+                body = {"from": cur["state"], "to": state, "bulk": True}
+                if owner is not None and owner != cur["owner"]:
+                    body["owner"] = owner
+                self.db.execute("INSERT INTO inc_events (inc, ts, actor, kind, body) VALUES (?, ?, ?, 'state', ?)", (inc, ts, actor, json.dumps(body)))
+                self._audit(actor, "incident.state", f"{inc}: {cur['state']} -> {state} (bulk)" + (f", owner {owner}" if "owner" in body else ""))
+                if note:
+                    self.db.execute("INSERT INTO inc_events (inc, ts, actor, kind, body) VALUES (?, ?, ?, 'note', ?)", (inc, ts, actor, json.dumps({"text": note})))
+                    self._audit(actor, "incident.note", f"{inc}: {note[:120]}")
+                changed.append(inc)
+            self.db.commit()
+        return {"changed": changed, "unchanged": unchanged}
+
     def inc_add_note(self, inc: str, text: str, actor: str) -> None:
         with self.lock:
             self._inc_row(inc, actor)
