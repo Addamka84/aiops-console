@@ -93,7 +93,7 @@ const canOperate = () => S.role === 'admin' || S.role === 'operator';   // napi 
 
 // ---------------------------------------------------------------- shell
 // [id, label, group]: the side menu shows the groups; on a narrow screen it becomes one scrollable row.
-const TABS = [['status', 'Status', 'Monitor'], ['incidents', 'Incidents', 'Monitor'], ['history', 'History', 'Monitor'],
+const TABS = [['status', 'Status', 'Monitor'], ['incidents', 'Incidents', 'Monitor'], ['trends', 'Trends', 'Monitor'], ['history', 'History', 'Monitor'],
   ['known', 'Noise & known issues', 'Configure'], ['topology', 'Topology', 'Configure'], ['rules', 'Alert rules', 'Configure'], ['ingest', 'Severity & ingest', 'Configure'], ['maintenance', 'Maintenance', 'Configure'], ['settings', 'Settings', 'Configure'],
   ['supervisor', 'Supervisor', 'AI'], ['replay', 'Replay & compare', 'AI'], ['proposals', 'Proposals', 'AI']];
 
@@ -169,7 +169,7 @@ async function render() {
     } catch (e) { return renderLogin(e.status === 401 ? 'Invalid token.' : e.message); }
   }
   refreshPendingCount();
-  const page = { status: pageStatus, incidents: pageIncidents, maintenance: pageMaint, known: pageKnown, topology: pageTopology, rules: pageRules, ingest: pageIngest, supervisor: pageSupervisor, replay: pageReplay, settings: pageSettings, proposals: pageProposals, history: pageHistory }[S.tab] || pageStatus;
+  const page = { status: pageStatus, incidents: pageIncidents, maintenance: pageMaint, known: pageKnown, topology: pageTopology, rules: pageRules, ingest: pageIngest, supervisor: pageSupervisor, replay: pageReplay, settings: pageSettings, proposals: pageProposals, history: pageHistory, trends: pageTrends }[S.tab] || pageStatus;
   try { await page(); } catch (e) {
     if (e.status === 401) {
       if (S.sso) { location.reload(); return; }   // the proxy session expired: a reload goes through its sign-in again
@@ -1443,6 +1443,113 @@ async function pageSupervisor() {
 }
 
 // ---------------------------------------------------------------- history & audit
+// ---------------------------------------------------------------- operations trends (MTTA / MTTR, noise, proposals)
+S.trends = { days: 30 };
+const fmtMin = (m) => (m === null || m === undefined ? '-' : m < 60 ? Math.round(m) + ' min' : m < 2880 ? +(m / 60).toFixed(1) + ' h' : +(m / 1440).toFixed(1) + ' days');
+const pct = (a, b) => (b ? Math.round((a / b) * 100) + '%' : '-');
+function bucketLabel(iso, bucket) {
+  const d = new Date(iso + 'T00:00:00');
+  return (bucket === 'week' ? 'wk ' : '') + d.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' });
+}
+// Bars stacked from the bottom: rows = [{label, values: {key: n}}], keys = [[key, name, class]]. pct: each bar scaled to 100 %.
+function stackChart(rows, keys, aria, pctMode) {
+  const W = 560, H = 190, L = 34, R = 6, T = 8, B = 24, n = rows.length;
+  if (!n) return h('p', { class: 'muted small' }, 'No data in this period.');
+  const sums = rows.map((r) => keys.reduce((a, [k]) => a + (r.values[k] || 0), 0));
+  const ymax = pctMode ? 100 : niceMax(Math.max(...sums, 1)), bw = (W - L - R) / n, y = (v) => T + (H - T - B) * (1 - v / ymax);
+  const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'chart', role: 'img', 'aria-label': aria });
+  for (let g = 0; g <= 2; g++) {
+    const v = (ymax * g) / 2;
+    svg.append(svgEl('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid-line' }), svgEl('text', { x: L - 5, y: y(v) + 4, class: 'axis', 'text-anchor': 'end' }, pctMode ? v + '%' : fmtShort(v)));
+  }
+  const every = Math.max(1, Math.ceil(n / 8));
+  rows.forEach((r, i) => {
+    let acc = 0;
+    for (const [k, name, cls] of keys) {
+      const raw = r.values[k] || 0, v = pctMode ? (sums[i] ? (raw / sums[i]) * 100 : 0) : raw;
+      if (!v) continue;
+      const top = y(acc + v), hgt = y(acc) - top;
+      acc += v;
+      svg.append(svgEl('rect', { x: L + i * bw + 0.5, y: top, width: Math.max(bw - 1, 1), height: Math.max(hgt, 0.5), class: cls },
+        svgEl('title', {}, r.label + ' · ' + name + ': ' + fmtN(raw) + (pctMode ? ' (' + pct(raw, sums[i]) + ')' : ''))));
+    }
+    if (i % every === 0) svg.append(svgEl('text', { x: L + i * bw + bw / 2, y: H - 7, class: 'axis', 'text-anchor': 'middle' }, r.label));
+  });
+  return h('div', {}, svg, h('div', { class: 'legend' }, keys.map(([, name, cls]) => h('span', { class: 'lg' }, h('i', { class: 'sw ' + cls }), name))));
+}
+// Lines with gaps where a bucket has no value: series = [[name, class, values[]]]; y in minutes, shown as min / h / days.
+function lineChart(labels, series, aria) {
+  const W = 560, H = 190, L = 46, R = 8, T = 8, B = 24, n = labels.length;
+  const all = series.flatMap((s) => s[2]).filter((v) => v !== null && v !== undefined);
+  if (!all.length) return h('p', { class: 'muted small' }, 'No acknowledged or resolved incidents in this period.');
+  const top = Math.max(...all, 1), unit = top > 2880 ? 1440 : top > 120 ? 60 : 1;      // kerek nap / ora / perc a tengelyen
+  const ymax = niceMax(top / unit) * unit, x = (i) => L + ((W - L - R) * (i + 0.5)) / n, y = (v) => T + (H - T - B) * (1 - v / ymax);
+  const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'chart', role: 'img', 'aria-label': aria });
+  for (let g = 0; g <= 2; g++) {
+    const v = (ymax * g) / 2;
+    svg.append(svgEl('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid-line' }), svgEl('text', { x: L - 5, y: y(v) + 4, class: 'axis', 'text-anchor': 'end' }, fmtMin(v)));
+  }
+  for (const [name, cls, vals] of series) {
+    let d = '', pen = false;
+    vals.forEach((v, i) => {
+      if (v === null || v === undefined) { pen = false; return; }
+      d += (pen ? ' L' : ' M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1); pen = true;
+      svg.append(svgEl('circle', { cx: x(i), cy: y(v), r: 3, class: cls }, svgEl('title', {}, labels[i] + ' · ' + name + ': ' + fmtMin(v))));
+    });
+    if (d) svg.prepend(svgEl('path', { d: d.trim(), class: 'ln ' + cls }));
+  }
+  const every = Math.max(1, Math.ceil(n / 8));
+  labels.forEach((lab, i) => { if (i % every === 0) svg.append(svgEl('text', { x: x(i), y: H - 7, class: 'axis', 'text-anchor': 'middle' }, lab)); });
+  return h('div', {}, svg, h('div', { class: 'legend' }, series.map(([name, cls]) => h('span', { class: 'lg' }, h('i', { class: 'sw ' + cls }), name))));
+}
+async function pageTrends() {
+  const st = S.trends;
+  let j;
+  try { j = await api('GET', '/api/v1/stats/trends?days=' + st.days); } catch (e) { renderShell([h('h2', {}, 'Trends'), h('div', { class: 'err' }, e.message)]); return; }
+  const t = j.totals, labels = j.buckets.map((b) => bucketLabel(b.start, j.bucket));
+  const nz = j.noise.reduce((a, r) => { for (const k of Object.keys(r)) if (k !== 'time') a[k] = (a[k] || 0) + r[k]; return a; }, {});
+  const props = j.buckets.reduce((a, b) => { for (const k of ['proposals', 'approved', 'rejected', 'pending']) a[k] += b[k]; return a; }, { proposals: 0, approved: 0, rejected: 0, pending: 0 });
+  const tile = (big, label) => h('div', { class: 'stat' }, h('div', { class: 'big' }, big), h('div', { class: 'small muted' }, label));
+  const nrows = j.noise.map((r) => ({ label: new Date(r.time).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }),
+    values: { noise: r.noise_lines, known: r.known_lines + r.snoozed_lines, kept: r.kept_lines, rest: Math.max(0, r.candidate_lines - r.noise_lines - r.known_lines - r.snoozed_lines - r.kept_lines) } }));
+  renderShell([
+    h('h2', {}, 'Trends'),
+    h('p', { class: 'muted' }, 'How quickly incidents are handled, how much of the log stream the noise rules remove before the model, and how many AI proposals you accept. Medians, so one long outlier does not hide the typical case.'),
+    h('div', { class: 'row', style: 'margin-bottom:10px' }, h('span', { class: 'muted' }, 'Period'),
+      h('select', { onchange: (e) => { st.days = +e.target.value; render(); } }, [[14, 'Last 14 days'], [30, 'Last 30 days'], [90, 'Last 90 days (weekly)']].map(([v, l]) => h('option', { value: v, selected: v === st.days }, l)))),
+    h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Time to acknowledge and to resolve'),
+      h('div', { class: 'stats', style: 'margin-bottom:10px' },
+        tile(fmtMin(t.mtta_min), 'MTTA: median time to acknowledge (' + t.mtta_n + ' incidents)'),
+        tile(fmtMin(t.mttr_min), 'MTTR: median time to resolve (' + t.mttr_n + ' incidents)'),
+        tile(pct(t.acked, t.incidents), 'acknowledged or resolved (' + t.acked + ' of ' + t.incidents + ')'),
+        tile(t.bulk, 'resolved in a bulk change (not in the medians)')),
+      h('div', { class: 'charts' },
+        h('div', {}, h('div', { class: 'small muted' }, 'Median per ' + j.bucket + ' (by the time of the incident)'),
+          lineChart(labels, [['MTTA', 'c0', j.buckets.map((b) => b.mtta_min)], ['MTTR', 'c1', j.buckets.map((b) => b.mttr_min)]], 'MTTA and MTTR per ' + j.bucket)),
+        h('div', {}, h('div', { class: 'small muted' }, 'Incidents per ' + j.bucket + ' and how far they got'),
+          stackChart(j.buckets.map((b, i) => ({ label: labels[i], values: { res: b.resolved, ack: b.acked - b.resolved, open: b.incidents - b.acked } })),
+            [['res', 'resolved', 'c2'], ['ack', 'acknowledged', 'c0'], ['open', 'never touched', 'c7']], 'Incidents per ' + j.bucket + ' by state'))),
+      h('p', { class: 'muted small' }, 'Measured from the incident to the first state change in this console. A bulk change usually tidies up old incidents, so it would distort the medians; it is counted apart.')),
+    h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Noise removed before the model (daily check)'),
+      h('div', { class: 'stats', style: 'margin-bottom:10px' },
+        tile(fmtShort(nz.window_lines || 0), 'log lines in the windows'),
+        tile(pct(nz.noise_lines || 0, nz.candidate_lines || 0), 'of the warning/error lines matched a noise rule'),
+        tile(pct((nz.known_lines || 0) + (nz.snoozed_lines || 0), nz.candidate_lines || 0), 'known issue or snoozed'),
+        tile(fmtShort(nz.kept_lines || 0) + ' (' + pct(nz.kept_lines || 0, nz.window_lines || 0) + ')', 'lines left for the model, of all lines')),
+      stackChart(nrows, [['noise', 'noise rule', 'c7'], ['known', 'known / snoozed', 'c4'], ['rest', 'other filters', 'c5'], ['kept', 'kept for the model', 'c0']],
+        'Share of warning and error lines per daily check', true),
+      h('p', { class: 'muted small' }, 'Share of the warning and error lines of each daily check. A growing "kept" share means new or uncovered messages; a sudden drop may mean a too-broad noise rule.')),
+    h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Configuration proposals'),
+      h('div', { class: 'stats', style: 'margin-bottom:10px' },
+        tile(props.proposals, 'proposals in the period'),
+        tile(pct(props.approved, props.approved + props.rejected), 'accepted of the decided ones (' + props.approved + ' / ' + (props.approved + props.rejected) + ')'),
+        tile(props.pending, 'waiting for a decision')),
+      stackChart(j.buckets.map((b, i) => ({ label: labels[i], values: b })), [['approved', 'approved', 'c2'], ['rejected', 'rejected', 'c3'], ['pending', 'pending', 'c5']],
+        'Proposals per ' + j.bucket + ' by decision'),
+      h('p', { class: 'muted small' }, 'By the day the proposal was made, from the Supervisor and from people. A low acceptance rate means the proposals need work.')),
+  ]);
+}
+
 async function pageHistory() {
   const key = S.historyKey || 'known';
   const revs = await api('GET', '/api/v1/config/' + key + '/revisions');

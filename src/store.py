@@ -529,6 +529,27 @@ class Store:
             self._audit(actor, "incident.feedback", f"{inc}: " + ", ".join(f"{k}={v}" for k, v in fb.items() if k != "comment"))
             self.db.commit()
 
+    def inc_timings(self, since_inc: str) -> dict[str, dict[str, Any]]:
+        """MTTA/MTTR alapadatai (2.1): incidensenkent az elso nyugtazas (acknowledged vagy resolved) es - ha most resolved - az utolso
+        lezaras ideje, es hogy az tomeges valtas volt-e. since_inc: 'incident-<ISO>' also korlat (az azonosito az incidens ideje)."""
+        out: dict[str, dict[str, Any]] = {}
+        with self.lock:
+            rows = self.db.execute("SELECT e.inc, e.ts, e.body, s.state FROM inc_events e JOIN inc_state s ON s.inc=e.inc "
+                                   "WHERE e.kind='state' AND e.inc>=? ORDER BY e.id", (since_inc,)).fetchall()
+        for r in rows:
+            b = json.loads(r["body"])
+            t = out.setdefault(r["inc"], {"ack": None, "ack_bulk": False, "res": None, "res_bulk": False, "state": r["state"]})
+            if b.get("to") in ("acknowledged", "resolved") and t["ack"] is None:
+                t["ack"], t["ack_bulk"] = r["ts"], bool(b.get("bulk"))
+            if b.get("to") == "resolved":
+                t["res"], t["res_bulk"] = r["ts"], bool(b.get("bulk"))
+            elif b.get("to") == "open":                 # ujranyitas: a korabbi lezaras nem ervenyes
+                t["res"], t["res_bulk"] = None, False
+        for t in out.values():
+            if t["state"] != "resolved":
+                t["res"], t["res_bulk"] = None, False
+        return out
+
     def inc_events(self, inc: str) -> list[dict[str, Any]]:
         with self.lock:
             rows = self.db.execute("SELECT * FROM inc_events WHERE inc=? ORDER BY id", (inc,)).fetchall()

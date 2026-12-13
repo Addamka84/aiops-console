@@ -747,6 +747,76 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
         vol_cache[key] = (time.monotonic(), res)
         return res
 
+    @app.get("/api/v1/stats/trends")
+    def stats_trends(days: int = Query(30, ge=7, le=90), _: Actor = Depends(read)):
+        """Uzemeltetesi trendek (2.1): MTTA/MTTR, zajarany es javaslat-elfogadas napi (<=30 nap) vagy heti bontasban.
+        MTTA = az incidenstol az elso nyugtazasig/lezarasig, MTTR = a (jelenleg ervenyes) lezarasig; a tomeges valtas (bulk) nem szamit
+        bele a mediánba (tobbnyire regi incidensek utolagos rendezese), kulon darabszamkent jelenik meg. Az incidens ideje az azonositojabol."""
+        now = dt.datetime.now(dt.timezone.utc)
+        step = 1 if days <= 30 else 7
+        start = (now - dt.timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+        if step == 7:
+            start -= dt.timedelta(days=start.weekday())          # hetfotol
+        n = (now - start).days // step + 1
+        def ts(x: str) -> dt.datetime:
+            return dt.datetime.fromisoformat(x.replace("Z", "+00:00"))
+        def bucket(t: dt.datetime) -> int:
+            return (t - start).days // step
+        def med(v: list[float]) -> float | None:
+            v = sorted(v)
+            return round(v[len(v) // 2], 1) if v else None
+        b: list[dict[str, Any]] = [{"start": (start + dt.timedelta(days=i * step)).date().isoformat(), "incidents": 0, "acked": 0, "resolved": 0,
+                                    "bulk": 0, "_a": [], "_r": [], "proposals": 0, "approved": 0, "rejected": 0, "pending": 0} for i in range(n)]
+        try:
+            rows = vlogs.vl_query(f"_time:{days + 7}d pipeline:ai kind:incident | fields _time, id | limit 20000", timeout=20)
+            runs = vlogs.vl_query(f"_time:{days}d pipeline:ai kind:digest | fields _time, stats | sort by (_time) | limit 1000", timeout=20)
+        except (OSError, ValueError) as e:
+            raise HTTPException(502, vl_down(e))
+        since = "incident-" + start.strftime("%Y-%m-%dT%H:%M:%SZ")
+        tim = store.inc_timings(since)
+        tot: dict[str, Any] = {"incidents": 0, "acked": 0, "resolved": 0, "bulk": 0, "_a": [], "_r": []}
+        for r in {str(r.get("id")): r for r in rows if r.get("id")}.values():
+            try:
+                t0 = ts(str(r["id"])[len("incident-"):])
+            except ValueError:
+                continue
+            k = bucket(t0)
+            if not 0 <= k < n:
+                continue
+            t = tim.get(str(r["id"]))
+            for d in (b[k], tot):
+                d["incidents"] += 1
+                if not t:
+                    continue
+                if t["ack"]:
+                    d["acked"] += 1
+                    if not t["ack_bulk"]:
+                        d["_a"].append(max(0.0, (ts(t["ack"]) - t0).total_seconds() / 60))
+                if t["res"]:
+                    d["resolved"] += 1
+                    if t["res_bulk"]:
+                        d["bulk"] += 1
+                    else:
+                        d["_r"].append(max(0.0, (ts(t["res"]) - t0).total_seconds() / 60))
+        for d in b + [tot]:
+            a, rr = d.pop("_a"), d.pop("_r")
+            d.update(mtta_min=med(a), mttr_min=med(rr), mtta_n=len(a), mttr_n=len(rr))
+        for p in store.proposals(limit=2000):
+            k = bucket(ts(p["ts"]))
+            if 0 <= k < n:
+                b[k]["proposals"] += 1
+                b[k][p["status"] if p["status"] in ("approved", "rejected", "pending") else "pending"] += 1
+        noise = []
+        for r in runs:
+            try:
+                st = json.loads(r.get("stats") or "{}")
+            except ValueError:
+                continue
+            if st.get("window_lines"):
+                noise.append({"time": r.get("_time"), **{k: int(st.get(k) or 0) for k in
+                              ("window_lines", "candidate_lines", "noise_lines", "known_lines", "snoozed_lines", "kept_lines")}})
+        return {"days": days, "bucket": "day" if step == 1 else "week", "buckets": b, "totals": tot, "noise": noise}
+
     @app.get("/api/v1/stats/runs")
     def stats_runs(limit: int = Query(14, ge=1, le=100), kind: str = "digest", _: Actor = Depends(read)):
         """A legutobbi futasok (digest / incident) 'mit neztem at' statisztikaja a VictoriaLogs pipeline:ai esemenyeibol."""

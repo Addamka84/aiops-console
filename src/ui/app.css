@@ -152,3 +152,5 @@ i.sw.f-critical { background: var(--bad); } i.sw.f-high { background: var(--c3);
 .tnode { padding: 4px 0; }
 .tnode.dim { opacity: .7; }
 .tnode .tlist { margin: 2px 0 2px 20px; padding-left: 14px; }
+svg.chart .ln { fill: none; stroke-width: 2; }
+svg.chart path.c0 { stroke: var(--c0); } svg.chart path.c1 { stroke: var(--c1); }

@@ -4,6 +4,15 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.5] - 2026-12-13
+
+### Added
+- Trends page (Monitor): how the operation goes over 14, 30 or 90 days (90: weekly).
+  - **MTTA and MTTR**: median time from the incident to the first acknowledgement and to the resolution, per day or week, plus how many incidents were acknowledged, resolved or never touched. Changes made in bulk (usually tidying up old incidents) are left out of the medians and counted apart. A reopened incident no longer counts as resolved.
+  - **Noise before the model**: for each daily check the share of the warning and error lines removed by noise rules, known issues or snoozes, and what was left for the model.
+  - **Configuration proposals**: proposals per day or week, approved, rejected and pending, and the acceptance rate of the decided ones.
+- New endpoint `GET /api/v1/stats/trends?days=7..90` (read role).
+
 ## [2.1.0-alpha.4] - 2026-12-13
 
 ### Added
