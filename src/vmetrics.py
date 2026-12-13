@@ -1,0 +1,250 @@
+"""Gepmetrikak az incidens-elemzeshez (metrika-grafana terv, 3. fazis): a riasztasban, a korrelacioban es a bizonyito sorokban szereplo
+gepek node_exporter-metrikai a VictoriaMetricsbol, az incidens elotti ablakbol (alapbol 60 perc), az elozo nap atlagahoz merve.
+
+A modell rovid, rogzitett formaju sorokat kap: gepenkent egy sort, "ABNORMAL" jelolessel, ha valami eltér (megtelo lemez, tartos CPU-
+vagy memorianyomas, I/O-telites, halozati hiba, a gep vagy az exporter nem valaszol), kulonben "normal" + a fobb ertekek (ez kizarja
+az eroforras-okot). A pillanatkep (snapshot) az incidensfejbe is bekerul: a konzol megmutatja, mit latott a modell.
+
+Kikapcsolva, ha a VM_URL ures vagy METRIC_CONTEXT=off. A VictoriaMetrics hibaja soha nem rontja el a munkat: a blokk kimarad.
+Csak rogzitett, kodban levo lekerdezesek futnak; a gepnev a VictoriaMetrics sajat 'instance' listajabol jon (szabad szoveg nem kerul
+a lekerdezesbe)."""
+import datetime as dt
+import json
+import re
+import time
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from typing import Any
+
+import metrics
+from core import CFG, iso, log
+
+MAX_HOSTS = 3
+STEP_S = 60
+
+_FS = 'fstype=~"ext4|xfs|btrfs|zfs",mountpoint!~"/export.*"'
+# kulcs -> (PromQL a {sel} helyen a gep-szurovel, csoportosito cimkek)
+QUERIES: dict[str, str] = {
+    "up": 'up{{{sel}}}',
+    "cpu": '100*(1-avg by(instance)(rate(node_cpu_seconds_total{{{sel},mode="idle"}}[5m])))',
+    "load": 'max by(instance)(node_load5{{{sel}}}) / count by(instance)(node_cpu_seconds_total{{{sel},mode="idle"}})',
+    "mem": '100*(1-max by(instance)(node_memory_MemAvailable_bytes{{{sel}}})/max by(instance)(node_memory_MemTotal_bytes{{{sel}}}))',
+    "swap": '100*(1-max by(instance)(node_memory_SwapFree_bytes{{{sel}}})/(max by(instance)(node_memory_SwapTotal_bytes{{{sel}}})>0))',
+    "disk": '100*(1-max by(instance,mountpoint)(node_filesystem_avail_bytes{{{sel},' + _FS + '}})'
+            '/max by(instance,mountpoint)(node_filesystem_size_bytes{{{sel},' + _FS + '}}))',
+    "io": '100*max by(instance)(rate(node_disk_io_time_seconds_total{{{sel}}}[5m]))',
+    "neterr": 'sum by(instance)(rate(node_network_receive_errs_total{{{sel}}}[5m])+rate(node_network_transmit_errs_total{{{sel}}}[5m]))',
+}
+# Eltereshatarok: (forro ertek, legalabb ennyi perc felette) vagy a 24 h atlagtol valo elteres
+HOT = {"cpu": 85.0, "load": 1.5, "io": 90.0}
+HOT_MIN = 5
+MEM_MAX = 90.0
+SWAP_MAX, SWAP_RISE = 50.0, 10.0
+DISK_FULL, DISK_RISE = 90.0, 5.0
+CPU_RISE = 30.0
+NETERR = 0.1
+
+INSTANCE_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+
+PROMPT_EXTRA = """
+A "Host metrics" section shows resource usage measured on the hosts (node_exporter) before the alert, compared with the previous day. Use it to confirm or rule out resource causes (full disk, memory pressure, CPU or I/O saturation, a host that stopped answering). Name a metric as the cause ONLY if its line says ABNORMAL and its timing fits the alert; "normal" means that host's resources are not the cause. Never invent metric values."""
+
+
+def enabled() -> bool:
+    return bool(CFG.get("VM_URL")) and CFG.get("METRIC_CONTEXT", "on") == "on"
+
+
+def _get(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Egy VictoriaMetrics-lekerdezes -> data.result. Hiba: OSError / ValueError."""
+    req = urllib.request.Request(CFG["VM_URL"] + path + "?" + urllib.parse.urlencode(params))
+    try:
+        with urllib.request.urlopen(req, timeout=CFG.get("VM_TIMEOUT", 5)) as r:
+            body = json.load(r)
+    except (OSError, ValueError):
+        metrics.VM_REQUESTS.inc(outcome="error")
+        raise
+    if not isinstance(body, dict) or body.get("status") != "success":
+        metrics.VM_REQUESTS.inc(outcome="error")
+        raise ValueError(f"VictoriaMetrics: {str(body)[:200]}")
+    metrics.VM_REQUESTS.inc(outcome="ok")
+    res = (body.get("data") or {}).get("result") or []
+    return res if isinstance(res, list) else []
+
+
+def _sel(hosts: list[str]) -> str:
+    return f'job="{CFG.get("METRIC_NODE_JOB", "node")}",instance=~"{"|".join(re.escape(h) for h in hosts)}"'
+
+
+def node_hosts(at: dt.datetime, get: Callable[..., list] | None = None) -> list[str]:
+    """A VictoriaMetricsben ismert node-gepek (az utolso 2 oraban volt 'up' adatuk)."""
+    get = get or _get
+    job = CFG.get("METRIC_NODE_JOB", "node")
+    res = get("/api/v1/query", {"query": f'max by(instance)(max_over_time(up{{job="{job}"}}[2h]))', "time": int(at.timestamp())})
+    return sorted({str(r.get("metric", {}).get("instance", "")) for r in res} - {""})
+
+
+def pick_hosts(job: dict[str, Any], evidence: dict[str, Any] | None, available: list[str], limit: int = MAX_HOSTS) -> list[str]:
+    """Az incidenshez tartozo gepek a node-gepek kozul, fontossagi sorrendben: a korrelacio gyokere, a riasztas(ok) szovege es cimkei,
+    a korrelalt CI-k, vegul a bizonyito sorok gepei. Egesz szavas, kis-nagybetu-fuggetlen egyezes."""
+    corr = job.get("correlation") or {}
+    parts: list[str] = [str(corr.get("root") or "")]
+    parts.append(str(job.get("alert_text", "")))
+    for it in job.get("items") or []:
+        parts.append(str(it.get("text", "")))
+        for lab in it.get("alert_labels") or []:
+            parts.extend(str(v) for v in (lab or {}).values())
+    for lab in job.get("alert_labels") or []:
+        parts.extend(str(v) for v in (lab or {}).values())
+    parts.extend(str(c) for c in (corr.get("cis") or []))
+    parts.extend(str(x).split("|", 1)[0] for x in ((evidence or {}).get("kept") or []))
+    found: list[str] = []
+    for text in parts:
+        low = text.lower()
+        hits = []
+        for h in available:
+            if h in found or not INSTANCE_RX.match(h):
+                continue
+            m = re.search(r"(?<![A-Za-z0-9_-])" + re.escape(h.lower()) + r"(?![A-Za-z0-9_-])", low)
+            if m:
+                hits.append((m.start(), h))
+        found.extend(h for _, h in sorted(hits))
+        if len(found) >= limit:
+            break
+    return found[:limit]
+
+
+def _f(v: Any) -> float | None:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if x == x else None   # NaN ki
+
+
+def _mount(m: str) -> str:
+    """A hosszu OMV-csatolasi pontok (/srv/dev-disk-by-uuid-<uuid>) rovidites a promptba."""
+    return re.sub(r"(dev-disk-by-uuid-[0-9a-f]{8})[0-9a-f-]+", r"\1", m)[:60]
+
+
+def collect(hosts: list[str], t_to: dt.datetime, minutes: int, get: Callable[..., list] | None = None) -> dict[str, Any]:
+    """A pillanatkep: gepenkent metrikak (last, max, base = az elozo nap atlaga, hot_min = percek a hatar folott)."""
+    get = get or _get
+    sel = _sel(hosts)
+    end = int(t_to.timestamp())
+    start = end - minutes * 60
+    expected = minutes * 60 // STEP_S + 1
+    snap: dict[str, Any] = {"at": iso(t_to), "minutes": minutes, "hosts": {h: {} for h in hosts}}
+    for key, tmpl in QUERIES.items():
+        q = tmpl.format(sel=sel)
+        rng = get("/api/v1/query_range", {"query": q, "start": start, "end": end, "step": f"{STEP_S}s"})
+        base_rows = [] if key == "up" else get("/api/v1/query", {"query": f"avg_over_time(({q})[24h:5m] offset {minutes}m)", "time": end})
+        base = {(r.get("metric", {}).get("instance"), r.get("metric", {}).get("mountpoint", "")): _f((r.get("value") or [None, None])[1])
+                for r in base_rows}
+        for r in rng:
+            inst = r.get("metric", {}).get("instance")
+            if inst not in snap["hosts"]:
+                continue
+            vals = [x for x in (_f(v[1]) for v in r.get("values") or [] if isinstance(v, list) and len(v) == 2) if x is not None]
+            if not vals:
+                continue
+            mount = r.get("metric", {}).get("mountpoint", "")
+            row: dict[str, Any] = {"last": round(vals[-1], 2), "max": round(max(vals), 2), "min": round(min(vals), 2), "n": len(vals),
+                   "base": None if base.get((inst, mount)) is None else round(base[(inst, mount)] or 0.0, 2)}
+            if key in HOT:
+                row["hot_min"] = sum(1 for x in vals if x >= HOT[key]) * STEP_S // 60
+            if key == "up":
+                row["down_min"] = (sum(1 for x in vals if x < 1) + max(0, expected - len(vals))) * STEP_S // 60
+            if key == "disk":
+                row["mount"] = _mount(str(mount))
+                snap["hosts"][inst].setdefault("disks", []).append(row)
+            else:
+                snap["hosts"][inst][key] = row
+    for h, m in snap["hosts"].items():
+        if "up" not in m:     # egyetlen 'up' minta sincs az ablakban: a gep / az exporter vegig nem valaszolt
+            m["up"] = {"last": 0.0, "max": 0.0, "min": 0.0, "n": 0, "base": None, "down_min": minutes}
+        disks = m.pop("disks", [])
+        if disks:
+            flagged = [d for d in disks if _disk_flag(d)]
+            m["disk"] = max(flagged or disks, key=lambda d: d["last"])
+        m["flags"] = flags(m)
+    return snap
+
+
+def _disk_flag(d: dict[str, Any]) -> bool:
+    return d["last"] >= DISK_FULL or (d.get("base") is not None and d["last"] - d["base"] >= DISK_RISE)
+
+
+def _avg(row: dict[str, Any], fmt: str) -> str:
+    return "" if row.get("base") is None else f" (24h avg {fmt.format(row['base'])})"
+
+
+def flags(m: dict[str, Any]) -> list[str]:
+    """Az eltero ertekek rovid, angol leirasa (a promptba es a UI-ra)."""
+    out: list[str] = []
+    up = m.get("up") or {}
+    if up.get("down_min"):
+        out.append(f"host or exporter not answering for {up['down_min']} min")
+    d = m.get("disk")
+    if d and _disk_flag(d):
+        out.append(f"disk {d.get('mount') or '?'} {d['last']:.0f}% full{_avg(d, '{:.0f}%')}")
+    c = m.get("cpu")
+    if c and (c.get("hot_min", 0) >= HOT_MIN or (c.get("base") is not None and c["last"] - c["base"] >= CPU_RISE)):
+        out.append(f"CPU max {c['max']:.0f}%, >= {HOT['cpu']:.0f}% for {c.get('hot_min', 0)} min{_avg(c, '{:.0f}%')}")
+    lo = m.get("load")
+    if lo and lo.get("hot_min", 0) >= HOT_MIN:
+        out.append(f"load {lo['max']:.1f} per core, high for {lo['hot_min']} min{_avg(lo, '{:.1f}')}")
+    me = m.get("mem")
+    if me and me["max"] >= MEM_MAX:
+        out.append(f"memory used max {me['max']:.0f}%{_avg(me, '{:.0f}%')}")
+    s = m.get("swap")
+    if s and s["max"] >= SWAP_MAX and (s.get("base") is None or s["max"] - s["base"] >= SWAP_RISE):
+        out.append(f"swap used max {s['max']:.0f}%{_avg(s, '{:.0f}%')}")
+    io = m.get("io")
+    if io and io.get("hot_min", 0) >= HOT_MIN:
+        out.append(f"disk I/O busy max {io['max']:.0f}% for {io['hot_min']} min{_avg(io, '{:.0f}%')}")
+    ne = m.get("neterr")
+    if ne and ne["max"] > NETERR:
+        out.append(f"network errors max {ne['max']:.1f}/s")
+    return out
+
+
+def describe(snap: dict[str, Any]) -> list[str]:
+    """A promptba kerulo sorok (fejlec + gepenkent egy sor)."""
+    lines = [f"== Host metrics (node_exporter, the {snap['minutes']} min before {snap['at']}; '24h avg' = the day before):"]
+    for h, m in snap["hosts"].items():
+        if m.get("flags"):
+            lines.append(f"- {h}: ABNORMAL: " + "; ".join(m["flags"]))
+            continue
+        vals = []
+        for key, fmt in (("cpu", "CPU {:.0f}%"), ("load", "load {:.1f}/core"), ("mem", "memory {:.0f}%"), ("swap", "swap {:.0f}%")):
+            if key in m:
+                vals.append(fmt.format(m[key]["last"]))
+        if "disk" in m:
+            vals.append(f"fullest disk {m['disk'].get('mount') or '?'} {m['disk']['last']:.0f}%")
+        if "io" in m:
+            vals.append(f"I/O {m['io']['last']:.0f}%")
+        lines.append(f"- {h}: normal ({', '.join(vals) or 'no data'})")
+    return lines
+
+
+def context(job: dict[str, Any], evidence: dict[str, Any] | None, t_to: dt.datetime, get: Callable[..., list] | None = None) -> dict[str, Any] | None:
+    """Az incidens metrika-kontextusa -> pillanatkep {at, minutes, hosts, lines, secs} vagy None (kikapcsolva, nincs gep, hiba)."""
+    if not enabled() or job.get("metric_context") is False:
+        metrics.METRIC_CONTEXT.inc(outcome="off")
+        return None
+    t0 = time.monotonic()
+    try:
+        hosts = pick_hosts(job, evidence, node_hosts(t_to, get))
+        if not hosts:
+            metrics.METRIC_CONTEXT.inc(outcome="no_host")
+            return None
+        snap = collect(hosts, t_to, int(CFG.get("METRIC_CONTEXT_MIN", 60)), get)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        metrics.METRIC_CONTEXT.inc(outcome="error")
+        log(f"metric context failed: {type(e).__name__}: {e}", key="vm_query", event="vm.query.failed", level="warning", error=type(e).__name__)
+        return None
+    snap["lines"] = describe(snap)
+    snap["secs"] = round(time.monotonic() - t0, 2)
+    metrics.METRIC_CONTEXT.inc(outcome="added")
+    return snap

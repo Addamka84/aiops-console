@@ -45,6 +45,8 @@ SPEC: dict[str, dict[str, Any]] = {
     "FLAP_COUNT": {"type": "int", "min": 0, "max": 100, "desc": "An alert that fired this many times within FLAP_WINDOW_H is flapping: it gets a longer cooldown (never for critical). 0 = off."},
     "FLAP_WINDOW_H": {"type": "int", "min": 1, "max": 48, "desc": "Window for counting repeated firings of one alert (hours)."},
     "FLAP_COOLDOWN_MIN": {"type": "int", "min": 30, "max": 1440, "desc": "Cooldown of a flapping alert between incident analyses (minutes)."},
+    "METRIC_CONTEXT": {"type": "choice", "choices": ["on", "off"], "desc": "Host metrics in the incident analysis: node_exporter values of the alerted hosts from VictoriaMetrics (VM_URL), compared with the previous day; only abnormal values are flagged (on | off). Needs VM_URL."},
+    "METRIC_CONTEXT_MIN": {"type": "int", "min": 15, "max": 240, "desc": "Host-metric window before the alert (minutes)."},
     "CORRELATE_MODE": {"type": "choice", "choices": ["on", "off"], "desc": "Alert correlation through the topology: related alerts become ONE incident with a root-cause hypothesis (on | off)."},
     "NOISE_ADVISOR": {"type": "choice", "choices": ["on", "off"], "desc": "Advisory 'likely noise' hint on new patterns, from a small text classifier trained on your own noise rules (on | off). It only ranks and labels: it never filters, never creates a rule, and never marks error-level lines, must-keep lines or known issues."},
     "CORRELATE_SETTLE_S": {"type": "int", "min": 10, "max": 900, "desc": "How long to wait after the last related alert before the incident analysis starts (s)."},

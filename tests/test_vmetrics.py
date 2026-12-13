@@ -1,0 +1,216 @@
+"""Gepmetrikak az incidens-elemzeshez (vmetrics.py): gepvalasztas, pillanatkep, eltero ertekek, prompt-sorok, kikapcsolas, hibaturés,
+a munka bemenete es a tarolt incidensfej.
+Futtatas (a stacks/aiops-console mappabol): python3 -m unittest discover -s tests
+"""
+import datetime as dt
+import json
+import os
+import sys
+import unittest
+
+from _base import IsolatedTestCase
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+import core  # noqa: E402
+import jobs  # noqa: E402
+import vmetrics  # noqa: E402
+from test_incident import Base, Pool, known  # noqa: E402
+
+T = dt.datetime(2026, 11, 16, 7, 14, tzinfo=dt.timezone.utc)
+END = int(T.timestamp())
+
+
+def series(inst, vals, **extra):
+    return {"metric": dict(instance=inst, **extra), "values": [[END - (len(vals) - 1 - i) * 60, str(v)] for i, v in enumerate(vals)]}
+
+
+class FakeVM:
+    """Hamis VictoriaMetrics: a lekerdezes kulcsa (vmetrics.QUERIES) szerint ad adatot."""
+
+    def __init__(self, hosts=("homesrv", "homesrv3", "homenas2"), data=None, base=None, fail=False):
+        self.hosts, self.data, self.base, self.fail, self.calls = list(hosts), data or {}, base or {}, fail, []
+
+    def key_of(self, q):
+        for k, tmpl in vmetrics.QUERIES.items():
+            head = tmpl.split("{{")[0]
+            if q.startswith(head) or q.startswith("avg_over_time((" + head):
+                return k
+        return None
+
+    def __call__(self, path, params):
+        self.calls.append((path, params))
+        if self.fail:
+            raise OSError("connection refused")
+        q = params["query"]
+        if q.startswith("max by(instance)(max_over_time(up"):
+            return [{"metric": {"instance": h}, "value": [END, "1"]} for h in self.hosts]
+        k = self.key_of(q)
+        if path.endswith("query_range"):
+            return self.data.get(k, [])
+        return [{"metric": m, "value": [END, str(v)]} for m, v in self.base.get(k, [])]
+
+
+def normal_data(host="homesrv", n=61):
+    return {"up": [series(host, [1] * n)], "cpu": [series(host, [10] * n)], "load": [series(host, [0.2] * n)],
+            "mem": [series(host, [40] * n)], "disk": [series(host, [50] * n, mountpoint="/")], "io": [series(host, [3] * n)],
+            "neterr": [series(host, [0] * n)]}
+
+
+class VmBase(IsolatedTestCase):
+    def setUp(self):
+        self.saved = {k: core.CFG.get(k) for k in ("VM_URL", "METRIC_CONTEXT", "METRIC_CONTEXT_MIN")}
+        self.saved_get = vmetrics._get
+        core.CFG.update(VM_URL="http://vm:8428", METRIC_CONTEXT="on", METRIC_CONTEXT_MIN=60)
+
+    def tearDown(self):
+        core.CFG.update(self.saved)
+        vmetrics._get = self.saved_get
+
+
+class PickHosts(unittest.TestCase):
+    def test_root_first_and_whole_words_only(self):
+        job = {"alert_text": "NFS not responding on homesrv3", "correlation": {"root": "homenas2", "cis": ["homesrv3", "homenas2"]}}
+        self.assertEqual(vmetrics.pick_hosts(job, None, ["homesrv", "homesrv3", "homenas2"]), ["homenas2", "homesrv3"])
+
+    def test_labels_and_evidence_hosts(self):
+        job = {"alert_text": "JournaldCritical", "alert_labels": [{"host": "homesrv"}]}
+        ev = {"kept": ["homenas2 | kernel | 3x | ata1: failed command"]}
+        self.assertEqual(vmetrics.pick_hosts(job, ev, ["homesrv", "homesrv3", "homenas2"]), ["homesrv", "homenas2"])
+
+    def test_limit_and_no_match(self):
+        job = {"alert_text": "a b c d", "items": [{"text": "a"}, {"text": "b c d"}]}
+        self.assertEqual(vmetrics.pick_hosts(job, None, ["a", "b", "c", "d"]), ["a", "b", "c"])
+        self.assertEqual(vmetrics.pick_hosts({"alert_text": "router down"}, None, ["homesrv"]), [])
+
+    def test_unsafe_instance_names_are_ignored(self):
+        self.assertEqual(vmetrics.pick_hosts({"alert_text": 'x".*'}, None, ['x".*']), [])
+
+
+class Collect(VmBase):
+    def test_normal_host_gives_one_normal_line(self):
+        vm = FakeVM(data=normal_data(), base={"cpu": [({"instance": "homesrv"}, 12)]})
+        snap = vmetrics.collect(["homesrv"], T, 60, vm)
+        m = snap["hosts"]["homesrv"]
+        self.assertEqual(m["flags"], [])
+        self.assertEqual(m["cpu"]["base"], 12)
+        lines = vmetrics.describe(snap)
+        self.assertIn("Host metrics", lines[0])
+        self.assertTrue(lines[1].startswith("- homesrv: normal (CPU 10%"), lines[1])
+        self.assertIn("fullest disk / 50%", lines[1])
+
+    def test_full_disk_and_cpu_pressure_are_flagged(self):
+        d = normal_data()
+        d["cpu"] = [series("homesrv", [10] * 40 + [95] * 21)]
+        d["disk"] = [series("homesrv", [50] * 61, mountpoint="/"),
+                     series("homesrv", [96] * 61, mountpoint="/srv/dev-disk-by-uuid-43b2eb48-4b4a-4f23-84b3-16f8872126a1")]
+        vm = FakeVM(data=d, base={"disk": [({"instance": "homesrv", "mountpoint": "/srv/dev-disk-by-uuid-43b2eb48-4b4a-4f23-84b3-16f8872126a1"}, 81)]})
+        snap = vmetrics.collect(["homesrv"], T, 60, vm)
+        fl = snap["hosts"]["homesrv"]["flags"]
+        self.assertIn("disk /srv/dev-disk-by-uuid-43b2eb48 96% full (24h avg 81%)", fl)
+        self.assertTrue(any(f.startswith("CPU max 95%, >= 85% for 21 min") for f in fl), fl)
+        self.assertIn("ABNORMAL", vmetrics.describe(snap)[1])
+
+    def test_growing_disk_is_flagged_below_90(self):
+        d = normal_data()
+        d["disk"] = [series("homesrv", [70] * 61, mountpoint="/data")]
+        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d, base={"disk": [({"instance": "homesrv", "mountpoint": "/data"}, 60)]}))
+        self.assertEqual(snap["hosts"]["homesrv"]["flags"], ["disk /data 70% full (24h avg 60%)"])
+
+    def test_host_without_samples_is_down(self):
+        snap = vmetrics.collect(["homesrv3"], T, 60, FakeVM(data={}))
+        self.assertEqual(snap["hosts"]["homesrv3"]["flags"], ["host or exporter not answering for 60 min"])
+
+    def test_gap_in_up_counts_as_down(self):
+        d = normal_data()
+        d["up"] = [series("homesrv", [1] * 30 + [0] * 10)]       # 40 minta a 61-bol: 10 nulla + 21 hianyzo
+        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d))
+        self.assertEqual(snap["hosts"]["homesrv"]["up"]["down_min"], 31)
+
+    def test_swap_and_net_errors(self):
+        d = normal_data()
+        d["swap"] = [series("homesrv", [70] * 61)]
+        d["neterr"] = [series("homesrv", [0] * 60 + [2.5])]
+        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d, base={"swap": [({"instance": "homesrv"}, 20)]}))
+        self.assertEqual(snap["hosts"]["homesrv"]["flags"], ["swap used max 70% (24h avg 20%)", "network errors max 2.5/s"])
+
+    def test_query_uses_only_the_chosen_hosts_and_window(self):
+        vm = FakeVM(data=normal_data())
+        vmetrics.collect(["homesrv", "homenas2"], T, 30, vm)
+        rng = [p for path, p in vm.calls if path.endswith("query_range")]
+        self.assertEqual(len(rng), len(vmetrics.QUERIES))
+        self.assertTrue(all('instance=~"homesrv|homenas2"' in p["query"] for p in rng))
+        self.assertTrue(all(p["start"] == END - 1800 and p["end"] == END for p in rng))
+        base = [p["query"] for path, p in vm.calls if path.endswith("/query")]
+        self.assertTrue(all(q.startswith("avg_over_time((") and q.endswith("[24h:5m] offset 30m)") for q in base))
+
+
+class Context(VmBase):
+    JOB = {"kind": "incident", "alert_text": "disk alert on homesrv"}
+
+    def test_off_without_url_or_switch(self):
+        vm = FakeVM(data=normal_data())
+        core.CFG["VM_URL"] = ""
+        self.assertIsNone(vmetrics.context(self.JOB, None, T, vm))
+        core.CFG.update(VM_URL="http://vm:8428", METRIC_CONTEXT="off")
+        self.assertIsNone(vmetrics.context(self.JOB, None, T, vm))
+        core.CFG["METRIC_CONTEXT"] = "on"
+        self.assertIsNone(vmetrics.context(dict(self.JOB, metric_context=False), None, T, vm))
+        self.assertEqual(vm.calls, [])
+
+    def test_no_host_and_error_return_none(self):
+        self.assertIsNone(vmetrics.context({"alert_text": "router down"}, None, T, FakeVM()))
+        self.assertIsNone(vmetrics.context(self.JOB, None, T, FakeVM(fail=True)))
+
+    def test_snapshot_has_lines_and_hosts(self):
+        snap = vmetrics.context(self.JOB, None, T, FakeVM(data=normal_data()))
+        self.assertEqual(list(snap["hosts"]), ["homesrv"])
+        self.assertEqual(snap["minutes"], 60)
+        self.assertEqual(len(snap["lines"]), 2)
+        json.dumps(snap)
+
+
+class JobInput(Base):
+    def setUp(self):
+        super().setUp()
+        self.saved_cfg = {k: core.CFG.get(k) for k in ("VM_URL", "METRIC_CONTEXT")}
+        self.saved_get = vmetrics._get
+        core.CFG.update(VM_URL="http://vm:8428", METRIC_CONTEXT="on")
+        vmetrics._get = FakeVM(data=normal_data("homesrv3"))
+
+    def tearDown(self):
+        core.CFG.update(self.saved_cfg)
+        vmetrics._get = self.saved_get
+        super().tearDown()
+
+    def test_metric_lines_reach_the_model_input(self):
+        self.assertEqual(jobs.run_job(self.job(), known(), Pool()), "retry")
+        text = "\n".join(self.extra[0])
+        self.assertIn("== Host metrics", text)
+        self.assertIn("- homesrv3: normal", text)
+
+    def test_comparison_replay_leaves_metrics_out(self):
+        jobs.run_job(dict(self.job(), metric_context=False), known(), Pool())
+        self.assertNotIn("Host metrics", "\n".join(self.extra[0]))
+
+    def test_vm_failure_does_not_block_the_job(self):
+        vmetrics._get = FakeVM(fail=True)
+        self.assertEqual(jobs.run_job(self.job(), known(), Pool()), "retry")   # a hamis modell miatt; a VM hibaja nem dob
+        self.assertNotIn("Host metrics", "\n".join(self.extra[0]))
+
+    def test_digest_has_no_metrics(self):
+        jobs.run_job(self.job(kind="digest"), known(), Pool())
+        self.assertEqual(vmetrics._get.calls, [])
+
+
+class StoredHead(unittest.TestCase):
+    def test_snapshot_goes_into_the_incident_head(self):
+        hm = {"at": "2026-11-16T07:14:00Z", "minutes": 60, "hosts": {"homesrv": {"flags": []}}, "lines": ["x"]}
+        res = {"kind": "incident", "summary": "s", "issues": [], "model": "m", "endpoint": "e", "window": "a..b", "all_clear": True,
+               "dropped_known": 0, "secs": 1, "prompt_tokens": 1, "out_tokens": 1, "host_metrics": hm}
+        head = jobs.to_events(res)[0]
+        self.assertEqual(json.loads(head["host_metrics"]), hm)
+        self.assertNotIn("host_metrics", jobs.to_events(dict(res, host_metrics=None))[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

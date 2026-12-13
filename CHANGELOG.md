@@ -4,6 +4,18 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.6] - 2026-12-13
+
+### Added
+- Host metrics in the incident analysis. When `VM_URL` points to a VictoriaMetrics (or Prometheus-compatible) server with node_exporter data, the analysis of an incident gets one line per alerted host (at most 3): the hosts are taken from the root-cause hypothesis, the alert text and labels, the correlated systems and the log lines behind the alert, and only hosts with node metrics are used.
+  - Window: the 60 minutes before the alert (`METRIC_CONTEXT_MIN`, 15–240), compared with the previous day's average.
+  - Code flags the abnormal values: host or exporter not answering, a disk at 90 % or growing by 5 points, CPU, load or disk I/O above the limit for 5 minutes or more, memory at 90 %, swap at 50 % and rising, network errors. A host with nothing abnormal gets a short "normal" line with its main values, so the model can rule out resource causes. The prompt allows a metric as the cause only when it is flagged and its timing fits.
+  - The snapshot is stored with the incident and shown in the incident detail ("Host metrics"), so you can see what the model saw.
+  - Fixed queries only; the host filter comes from the server's own `instance` list. If VictoriaMetrics does not answer, the incident runs without the section.
+- Settings `METRIC_CONTEXT` (on | off) and `METRIC_CONTEXT_MIN`; environment `VM_URL` (empty = off), `VM_TIMEOUT`, `METRIC_NODE_JOB` (default `node`).
+- Replay & compare: a "host metrics" switch. Off, the replay runs without the metric section, so the same incident can be compared with and without metrics.
+- Metrics `aiops_vm_requests_total{outcome}` and `aiops_metric_context_total{outcome}` (added, no_host, error, off).
+
 ## [2.1.0-alpha.5] - 2026-12-13
 
 ### Added

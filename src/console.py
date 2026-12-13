@@ -133,6 +133,7 @@ REPLAY_MAX_DAYS = int(os.environ.get("REPLAY_MAX_DAYS", "30"))   # a VictoriaLog
 class ReplayIn(BaseModel):
     source: str = Field(..., max_length=40)          # a tarolt digest / incidens azonositoja (pl. incident-2026-11-25T10:30:57Z)
     model: str | None = Field(None, max_length=100)  # ures: a jelenlegi modell
+    metrics: bool = True                             # False: gepmetrikak nelkul (A/B meres a metrika-kontextusra)
 
 
 class MaintIn(BaseModel):
@@ -950,7 +951,7 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
                  side_issues=[s for s in side if isinstance(s, dict)] if isinstance(side, list) else [], window=hd.get("window", ""), model=hd.get("model", ""),
                  endpoint=hd.get("endpoint", ""), secs=hd.get("secs"), guard_notes=[x for x in str(hd.get("guard_notes", "")).split(" | ") if x],
                  ungrounded_hosts=int(hd.get("ungrounded_hosts") or 0), dropped_known=int(hd.get("dropped_known") or 0), stats=stats,
-                 events=store.inc_events(inc))
+                 events=store.inc_events(inc), host_metrics=host_metrics_of(hd))
         return v
 
     @app.get("/api/v1/incidents/{inc}/tree")
@@ -1035,6 +1036,14 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
             raise HTTPException(404, "unknown digest or incident id")
         return rows[0]
 
+    def host_metrics_of(hd: dict[str, Any]) -> dict[str, Any] | None:
+        """A tarolt incidensfej gepmetrika-pillanatkepe (vmetrics.context) vagy None."""
+        try:
+            hm = json.loads(hd.get("host_metrics") or "null")
+        except ValueError:
+            return None
+        return hm if isinstance(hm, dict) and isinstance(hm.get("hosts"), dict) else None
+
     def run_view(hd: dict[str, Any]) -> dict[str, Any]:
         """Egy tarolt futas osszevetheto alakja (a visszajatszas eredmenyevel azonos mezok)."""
         try:
@@ -1049,7 +1058,8 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
                 "alert": hd.get("alert", ""), "summary": re.sub(r"^\[AI \w+\] ", "", str(hd.get("_msg", ""))), "issues": issues,
                 "side_issues": side if isinstance(side, list) else [], "root_hypothesis": hd.get("root_hypothesis", ""),
                 "guard_notes": [x for x in str(hd.get("guard_notes", "")).split(" | ") if x],
-                "secs": hd.get("secs"), "prompt_tokens": hd.get("prompt_tokens"), "out_tokens": hd.get("out_tokens")}
+                "secs": hd.get("secs"), "prompt_tokens": hd.get("prompt_tokens"), "out_tokens": hd.get("out_tokens"),
+                "host_metrics": host_metrics_of(hd)}
 
     def replay_worker(rid: int, job: dict[str, Any], model: str) -> None:
         try:
@@ -1101,6 +1111,9 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
             job, notes = jobs.job_from_head(hd)
         except jobs.ReplayError as e:
             raise HTTPException(422, {"errors": [str(e)]})
+        if not body.metrics:
+            job["metric_context"] = False
+            notes.append("host metrics left out of this replay (comparison run)")
         t_from = dt.datetime.strptime(job["window_from"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
         if core.utcnow() - t_from > dt.timedelta(days=REPLAY_MAX_DAYS):
             raise HTTPException(422, {"errors": [f"the window starts more than {REPLAY_MAX_DAYS} days ago: its log lines are no longer kept"]})

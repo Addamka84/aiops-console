@@ -9,12 +9,14 @@
 
 services:
   aiops:
-    image: ghcr.io/OWNER/aiops-console:v2.1.0-alpha.5
+    image: ghcr.io/OWNER/aiops-console:v2.1.0-alpha.6
     container_name: aiops
     restart: unless-stopped
     environment:
       TZ: UTC
       VL_URL: http://victorialogs:9428
+      # Optional: host metrics (node_exporter in VictoriaMetrics / Prometheus) in the incident analysis; empty = off
+      VM_URL: ${VM_URL:-}
       OLLAMA_URLS: http://ollama-host:11434
       MODEL: qwen3.5:9b
       HA_WEBHOOK_URL: ${HA_WEBHOOK_URL:-}

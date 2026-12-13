@@ -288,6 +288,11 @@ NOTIFICATIONS = Counter("aiops_notifications_total", "Notifications to the Home 
                         {"kind": NOTIFY_KINDS, "outcome": ("ok", "error")})
 VL_REQUESTS = Counter("aiops_vl_requests_total", "VictoriaLogs requests.", ("op", "outcome"),
                       {"op": ("query", "insert"), "outcome": ("ok", "error")})
+VM_REQUESTS = Counter("aiops_vm_requests_total", "VictoriaMetrics queries for the incident metric context.", ("outcome",),
+                      {"outcome": ("ok", "error")})
+METRIC_CONTEXT = Counter("aiops_metric_context_total", "Incident metric context: added, no_host (no alerted host has node metrics), "
+                         "error (VictoriaMetrics failed, the job ran without it), off.", ("outcome",),
+                         {"outcome": ("added", "no_host", "error", "off")})
 VL_DURATION = Histogram("aiops_vl_request_duration_seconds", "Duration of one VictoriaLogs request.", ("op",), {"op": ("query", "insert")})
 AUDIT_SHIPPED = Counter("aiops_audit_copies_total", "Audit events copied to VictoriaLogs: ok, error (retried), dropped (queue full).",
                         ("outcome",), {"outcome": ("ok", "error", "dropped")})

@@ -296,6 +296,32 @@ function incTimeline(d) {
   return h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Who'), h('th', {}, 'What'))),
     h('tbody', {}, ev.map((e) => h('tr', {}, h('td', { class: 'nowrap small' }, fmtTime(e.ts)), h('td', { class: 'small nowrap' }, e.who), h('td', { class: 'small' }, e.what)))));
 }
+// Host metrics the model saw (node_exporter via VictoriaMetrics, GET /incidents/{id} host_metrics): per host the value at the alert,
+// the window maximum and the previous-day average; abnormal values are flagged by code, not by the model.
+const HM_ROWS = [['cpu', 'CPU', (v) => v.toFixed(0) + ' %'], ['load', 'Load / core', (v) => v.toFixed(2)], ['mem', 'Memory', (v) => v.toFixed(0) + ' %'],
+  ['swap', 'Swap', (v) => v.toFixed(0) + ' %'], ['disk', 'Fullest disk', (v) => v.toFixed(0) + ' %'], ['io', 'Disk I/O busy', (v) => v.toFixed(0) + ' %'],
+  ['neterr', 'Network errors', (v) => v.toFixed(2) + ' /s']];
+function hmSummary(hm) {
+  const hosts = Object.keys(hm.hosts || {}), bad = hosts.filter((k) => (hm.hosts[k].flags || []).length);
+  return hosts.length + ' host(s)' + (bad.length ? ', abnormal: ' + bad.join(', ') : ', all normal');
+}
+function hostMetricsEl(hm) {
+  const hosts = Object.keys(hm.hosts || {});
+  const cell = (m, k, f, p) => (m[k] && m[k][p] !== null && m[k][p] !== undefined ? f(m[k][p]) : '–');
+  return h('div', {},
+    h('p', { class: 'muted small' }, 'node_exporter values of the alerted hosts in the ' + hm.minutes + ' min before ' + fmtTime(hm.at) + ', as given to the model. Abnormal values are flagged by code (thresholds, change against the previous day), not by the model.'),
+    hosts.map((hn) => {
+      const m = hm.hosts[hn], fl = m.flags || [];
+      return h('div', { class: 'panel', style: 'padding:8px 12px' },
+        h('div', { class: 'row' }, h('strong', {}, hn), fl.length ? h('span', { class: 'badge sev-high' }, 'abnormal') : h('span', { class: 'badge b-approved' }, 'normal'),
+          m.up && m.up.down_min ? h('span', { class: 'small' }, 'not answering for ' + m.up.down_min + ' min') : null),
+        fl.length ? h('ul', { class: 'small', style: 'margin:4px 0' }, fl.map((f) => h('li', {}, f))) : null,
+        h('table', { class: 'small' }, h('thead', {}, h('tr', {}, h('th', {}, 'Metric'), h('th', {}, 'At the alert'), h('th', {}, 'Window max'), h('th', {}, 'Previous-day avg'))),
+          h('tbody', {}, HM_ROWS.filter(([k]) => m[k]).map(([k, label, f]) => h('tr', {},
+            h('td', {}, label + (k === 'disk' && m.disk.mount ? ' ' + m.disk.mount : '')),
+            h('td', {}, cell(m, k, f, 'last')), h('td', {}, cell(m, k, f, 'max')), h('td', { class: 'muted' }, cell(m, k, f, 'base')))))));
+    }));
+}
 // Incident path: the root hypothesis, the alerted systems and what depends on them, from today's topology (GET /incidents/{id}/tree).
 const TREE_ROLE = { root: ['root cause?', 'b-down', 'Root-cause hypothesis of the correlation (not a certainty)'],
   alert: ['alert', 'b-pending', 'An alert named this system'], issue: ['in triage', 'b-ok', 'Only the AI triage names this system'],
@@ -355,6 +381,7 @@ function incDetailEl(d) {
       h('ul', { class: 'small' }, d.side_issues.map((s) => h('li', {}, sevBadge(s.severity || 'info'), ' ' + s.title + ((s.hosts || []).length ? ' (' + s.hosts.join(', ') + ')' : ''))))) : null,
     d.guard_notes.length ? h('div', { class: 'note small' }, 'Guards changed the model output: ' + d.guard_notes.join('; ')) : null,
     S.inc.tree && S.inc.tree.nodes ? [h('h3', {}, 'Incident path'), incTreeEl(S.inc.tree)] : null,
+    d.host_metrics ? [h('h3', {}, 'Host metrics'), hostMetricsEl(d.host_metrics)] : null,
     h('h3', {}, 'Timeline'), incTimeline(d),
     actions);
 }
@@ -523,7 +550,7 @@ function drawMaint() {
 }
 
 // ---------------------------------------------------------------- replay & compare (a stored run again on the same window)
-S.rp = { data: null, sources: [], source: '', model: '', sel: null, detail: null, error: '', poll: null };
+S.rp = { data: null, sources: [], source: '', model: '', metrics: true, sel: null, detail: null, error: '', poll: null };
 const RP_STATE_CLS = { running: 'b-pending', done: 'b-approved', error: 'b-rejected' };
 const SEV_ORDER = ['info', 'low', 'medium', 'high', 'critical'];
 const maxSev = (issues) => (issues || []).reduce((m, i) => (SEV_ORDER.indexOf(i.severity) > SEV_ORDER.indexOf(m) ? i.severity : m), 'none');
@@ -545,7 +572,7 @@ async function rpStart() {
   const x = S.rp;
   if (!x.source) { toast('Choose a run to replay', true); return; }
   try {
-    const r = await api('POST', '/api/v1/replays', { source: x.source, model: x.model.trim() || null });
+    const r = await api('POST', '/api/v1/replays', { source: x.source, model: x.model.trim() || null, metrics: x.metrics });
     x.sel = r.id; toast('Replay started');
   } catch (e) { toast(e.message, true); }
   pageReplay();
@@ -561,6 +588,8 @@ function rpSide(title, r, otherTitles) {
       : h('p', { class: 'muted small' }, 'No issues.'),
     (r.side_issues || []).length ? h('p', { class: 'muted small' }, (r.side_issues || []).length + ' unrelated issue(s) left to the daily digest') : null,
     (r.guard_notes || []).length ? h('div', { class: 'note small' }, 'Guards: ' + r.guard_notes.join('; ')) : null,
+    r.host_metrics ? h('details', {}, h('summary', { class: 'muted small' }, 'Host metrics seen by the model (' + hmSummary(r.host_metrics) + ')'), hostMetricsEl(r.host_metrics))
+      : h('p', { class: 'muted small' }, 'No host metrics in this run.'),
     h('details', {}, h('summary', { class: 'muted small' }, 'Issue details'), issueList(issues)));
 }
 function rpDetailEl(d) {
@@ -595,6 +624,8 @@ function drawReplay() {
           x.source && !x.sources.some((s) => s.id === x.source) ? h('option', { value: x.source, selected: true }, x.source) : null,
           x.sources.map((s) => h('option', { value: s.id, selected: s.id === x.source }, fmtTime(s.time) + ' · ' + s.kind + ' · ' + (s.max_severity || '-') + ' · ' + s.title))),
         h('input', { placeholder: 'model (empty = ' + (d ? d.default_model : 'current') + ')', style: 'width:220px', value: x.model, oninput: (e) => { x.model = e.target.value; } }),
+        h('label', { class: 'small nowrap', title: 'Off: the replay runs without the host-metric section, to measure what the metrics add' },
+          h('input', { type: 'checkbox', checked: x.metrics, onchange: (e) => { x.metrics = e.target.checked; } }), ' host metrics'),
         h('button', { class: 'btn primary', disabled: !!(d && d.running), onclick: rpStart }, d && d.running ? 'A replay is running…' : 'Replay')),
       h('p', { class: 'muted small' }, 'The model must be available on one of the configured LLM endpoints. Windows older than ' + (d ? d.max_days : 30) + ' days cannot be replayed: their log lines are no longer kept.'))
       : h('p', { class: 'muted small' }, 'Admin token required to start a replay.'),

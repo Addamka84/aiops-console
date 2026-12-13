@@ -93,6 +93,12 @@ CFG: dict[str, Any] = {
     "RULES_DIR": os.environ.get("RULES_DIR", "").strip(),
     "RULES_SYNC": os.environ.get("RULES_SYNC", "off"),                           # on | off
     "RULES_SYNC_TIMEOUT_S": _env_int("RULES_SYNC_TIMEOUT_S", 40),                # mp: a reload utani ellenorzes idokerete
+    # Gepmetrikak az incidens-elemzeshez (vmetrics.py): a VM_URL infrastruktura (csak kornyezeti valtozo); ures = kikapcsolva.
+    "VM_URL": os.environ.get("VM_URL", "").strip().rstrip("/"),
+    "VM_TIMEOUT": _env_int("VM_TIMEOUT", 5),                                     # mp / lekerdezes
+    "METRIC_NODE_JOB": os.environ.get("METRIC_NODE_JOB", "node").strip() or "node",  # a node_exporter scrape-job neve a VictoriaMetricsben
+    "METRIC_CONTEXT": os.environ.get("METRIC_CONTEXT", "on"),                    # on | off
+    "METRIC_CONTEXT_MIN": _env_int("METRIC_CONTEXT_MIN", 60),                    # perc: az incidens elotti metrika-ablak
 }
 # A kornyezeti valtozokbol szarmazo alapertekek (a konzolbol szerkesztett felulirasok ezekre rakodnak ra).
 ENV_CFG: dict[str, Any] = {k: (list(v) if isinstance(v, list) else v) for k, v in CFG.items()}

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast, overload
 import core
 import metrics
 import vlogs
+import vmetrics
 import prefilter
 import llm
 import alertev
@@ -121,6 +122,7 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
             raise ReplayError(f"no reachable LLM endpoint serves the model {model or CFG['MODEL']}")
         return "retry"
     extra = None
+    host_metrics: dict[str, Any] | None = None
     system = SYSTEM_PROMPT
     if core.TOPOLOGY:
         system += TOPOLOGY_PROMPT
@@ -146,6 +148,10 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
                 or any(rule_of(lab) and rule_evidence_query(cast(dict[str, Any], rule_of(lab)), lab)[0] for it in (job.get("items") or [job])
                        for lab in it.get("alert_labels") or []):
             extra.append("== The log lines behind the alert could NOT be retrieved: the cause is unknown.")
+        host_metrics = vmetrics.context(job, evidence, t_to)
+        if host_metrics:
+            system += vmetrics.PROMPT_EXTRA
+            extra.extend(host_metrics["lines"])
     elif core.DIGEST_EXTRAS is not None:
         try:
             extra = core.DIGEST_EXTRAS(t_from, t_to) or None  # pl. az ujdonsag-eszlelo leletei; a hiba nem rontja el a munkat
@@ -231,6 +237,8 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
             result["correlation"] = job["correlation"]
             result["correlated_alerts"] = len(job.get("items") or [])
         result["job"] = job_meta(job)
+        if host_metrics:
+            result["host_metrics"] = host_metrics
     if replay:
         return result
     events = to_events(result)
@@ -351,6 +359,8 @@ def to_events(result: dict[str, Any]) -> list[dict[str, Any]]:
             head["side_issues"] = json.dumps(result["side_issues"], ensure_ascii=False)
         if result.get("job"):
             head["job"] = result["job"]
+        if result.get("host_metrics"):
+            head["host_metrics"] = json.dumps(result["host_metrics"], ensure_ascii=False, separators=(",", ":"))
         if result.get("correlation"):
             c = result["correlation"]
             head["correlated_alerts"] = str(result.get("correlated_alerts", 1))
