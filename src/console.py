@@ -863,8 +863,10 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
             v.sort(key=lambda i: (i["focus"] == "other", -SEV_ORDER.get(i["severity"], -1), i["rank"]))
         return by
 
-    def inc_view(hd: dict[str, Any], issues: list[dict[str, Any]], meta: dict[str, Any] | None) -> dict[str, Any]:
+    def inc_view(hd: dict[str, Any], issues: list[dict[str, Any]], meta: dict[str, Any] | None,
+                 recur: dict[str, Any] | None = None) -> dict[str, Any]:
         m = meta or {}
+        rc = recur or {}
         top = issues[0] if issues else None
         if top is not None and top.get("focus") == "other":     # egyik ugy sem a riasztasrol szol: a cim a riasztas, nem egy mellekes ugy
             top = None
@@ -873,7 +875,8 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
                 "issue_count": int(hd.get("issue_count") or 0), "correlated_alerts": int(hd.get("correlated_alerts") or 1),
                 "root_hypothesis": hd.get("root_hypothesis", ""), "root_confidence": hd.get("root_confidence", ""),
                 "hosts": sorted({x for i in issues for x in i.get("hosts", [])} | ({str(hd["root_hypothesis"])} if hd.get("root_hypothesis") else set())),
-                "state": m.get("state", "open"), "owner": m.get("owner", ""), "state_ts": m.get("ts"), "feedback": m.get("feedback")}
+                "state": m.get("state", "open"), "owner": m.get("owner", ""), "state_ts": m.get("ts"), "feedback": m.get("feedback"),
+                "occurrences": int(rc.get("count") or 1), "last_occurrence": rc.get("last"), "recurs_of": hd.get("recurs_of") or None}
 
     def inc_check(inc: str) -> None:
         if not INC_ID_RX.match(inc):
@@ -899,8 +902,10 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
             issues = inc_issues(hours, [str(h.get("id", "")) for h in heads if h.get("id")]) if heads else {}
         except (OSError, ValueError) as e:
             raise HTTPException(502, vl_down(e))
-        meta = store.inc_meta(str(h.get("id", "")) for h in heads)
-        out = [inc_view(h, issues.get(str(h.get("id", "")), []), meta.get(str(h.get("id", "")))) for h in heads]
+        ids = [str(h.get("id", "")) for h in heads]
+        meta = store.inc_meta(ids)
+        recur = store.inc_recurrences(ids)
+        out = [inc_view(h, issues.get(i, []), meta.get(i), recur.get(i)) for h, i in zip(heads, ids)]
         if state == "unresolved":
             out = [x for x in out if x["state"] != "resolved"]
         elif state != "all":
@@ -934,7 +939,7 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
             issues = inc_issues(400 * 24, [inc]).get(inc, [])
         except (OSError, ValueError) as e:
             raise HTTPException(502, vl_down(e))
-        v = inc_view(hd, issues, store.inc_meta([inc]).get(inc))
+        v = inc_view(hd, issues, store.inc_meta([inc]).get(inc), store.inc_recurrences([inc]).get(inc))
         try:
             items = json.loads(hd.get("alert_items") or "[]")
         except ValueError:

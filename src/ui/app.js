@@ -290,6 +290,7 @@ function incTimeline(d) {
     const b = e.body || {};
     const what = e.kind === 'state' ? 'State ' + b.from + ' → ' + b.to + (b.owner !== undefined ? ' · owner ' + (b.owner || '-') : '')
       : e.kind === 'note' ? 'Note: ' + b.text
+        : e.kind === 'recurrence' ? (b.mode === 'link' ? 'Recurred (new linked incident): ' : 'Recurred (same alert, no new analysis): ') + (b.alert || b.alert_key || '')
         : 'Feedback: ' + ['root_cause', 'severity', 'grouping'].map((k) => fbLabel(k, b[k])).join(', ') + (b.comment ? ' · ' + b.comment : '');
     ev.push({ ts: e.ts, who: e.actor, what });
   }
@@ -373,6 +374,9 @@ function incDetailEl(d) {
     h('p', { class: 'muted small' }, [fmtTime(d.time), d.model, d.window].filter(Boolean).join(' · ')),
     d.correlated_alerts > 1 || d.root_hypothesis ? h('p', { class: 'small' }, h('span', { class: 'badge sev-low' }, 'correlated'),
       ' ' + d.correlated_alerts + ' alert(s) grouped via the topology' + (d.root_hypothesis ? ' · root hypothesis: ' + d.root_hypothesis + ' (confidence ' + d.root_confidence + ')' : '')) : null,
+    d.occurrences > 1 ? h('p', { class: 'small' }, h('span', { class: 'badge sev-low' }, 'recurring'),
+      ' ' + d.occurrences + ' occurrences of the same alert, last ' + fmtTime(d.last_occurrence) + '; the repeats are in the timeline') : null,
+    d.recurs_of ? h('p', { class: 'small' }, h('span', { class: 'badge sev-medium' }, 'recurred'), ' the same alert as the earlier incident ' + d.recurs_of) : null,
     h('p', {}, d.summary),
     d.alert_items.length ? h('details', {}, h('summary', { class: 'small' }, 'Grouped alerts (' + d.alert_items.length + ')'),
       h('ul', { class: 'small mono' }, d.alert_items.map((t) => h('li', {}, t)))) : h('p', { class: 'small mono muted' }, d.alert),
@@ -460,7 +464,9 @@ function drawInc() {
   const rows = shown.map((i) => h('tr', { class: i.id === x.sel ? 'sel' : '', style: 'cursor:pointer', onclick: () => incSelect(i.id) },
     op ? pickBox(i) : null,
     h('td', { class: 'nowrap small' }, fmtTime(i.time)), h('td', {}, sevBadge(i.max_severity || 'info')),
-    h('td', {}, i.title, i.root_hypothesis ? h('div', { class: 'muted small' }, 'root hypothesis: ' + i.root_hypothesis) : null),
+    h('td', {}, i.title, i.occurrences > 1 ? h('span', { class: 'badge sev-low', title: 'last ' + fmtTime(i.last_occurrence) }, ' ×' + i.occurrences) : null,
+      i.recurs_of ? h('div', { class: 'muted small' }, 'recurred after ' + i.recurs_of) : null,
+      i.root_hypothesis ? h('div', { class: 'muted small' }, 'root hypothesis: ' + i.root_hypothesis) : null),
     h('td', { class: 'num' }, i.correlated_alerts), h('td', {}, h('span', { class: 'badge ' + (INC_STATE_CLS[i.state] || 'b-unknown') }, i.state), i.owner ? h('div', { class: 'muted small' }, i.owner) : null),
     h('td', { class: 'small' }, i.feedback ? fbLabel('root_cause', i.feedback.root_cause) : h('span', { class: 'muted' }, '-'))));
   renderShell([

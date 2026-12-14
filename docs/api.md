@@ -35,8 +35,8 @@ it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot
 | `GET/PUT /config/topology` (read/admin), `POST /proposals` with `"key":"topology"` and `content` | the topology document `{"assets": [...]}` (validated: unique ids/names/aliases/IPs, references must exist); versioned like the other documents |
 | `POST /test/topology` (read) | `{"text": "...", "content": {...}?}`: the devices found in the text and the topology section the model would get (uses unsaved `content` if given) |
 | `GET /topology/coverage?hours=168` (read) | hosts/containers seen in the logs but not in the topology (`unknown`) and topology hosts/containers not seen in the logs (`silent`); 2 min cache |
-| `GET /incidents?hours=168&state=unresolved\|all\|open\|acknowledged\|resolved` (read) | AI-triaged incidents (from VictoriaLogs) with the console-side state, owner and latest feedback |
-| `GET /incidents/{id}` (read) | one incident: grouped alerts, issues, guard notes, timeline (state changes, notes, feedback) |
+| `GET /incidents?hours=168&state=unresolved\|all\|open\|acknowledged\|resolved` (read) | AI-triaged incidents (from VictoriaLogs) with the console-side state, owner and latest feedback; `occurrences` / `last_occurrence` (recurring alerts folded into the incident, `RECUR_MODE`) and `recurs_of` (an earlier, resolved incident of the same alert) |
+| `GET /incidents/{id}` (read) | one incident: grouped alerts, issues, guard notes, timeline (state changes, notes, feedback, recurrences) |
 | `POST /incidents/{id}/state` (operator) | `{"state": "open\|acknowledged\|resolved", "owner"?}` |
 | `POST /incidents/{id}/notes` (operator) | `{"text": "..."}` (secrets are redacted) |
 | `POST /incidents/{id}/feedback` (operator) | `{"root_cause": "correct\|wrong\|unsure\|n/a", "severity": "right\|too_high\|too_low", "grouping": "right\|should_split\|should_merge\|n/a", "comment"?}`; the latest one counts |

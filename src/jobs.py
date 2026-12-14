@@ -229,6 +229,9 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
     if job["kind"] == "incident":
         result["alert"] = redact(job.get("alert_text", ""))
         result["alert_key"] = job.get("key", "")
+        result["alert_keys"] = [str(k) for k in (job.get("keys") or [job.get("key", "")]) if k][:12]
+        if job.get("recurs_of"):
+            result["recurs_of"] = str(job["recurs_of"])
         result["alert_items"] = [redact(str(it.get("text", "")))[:300] for it in (job.get("items") or [])][:12]
         if side:
             result["side_issues"] = [{"title": cut(i.get("title", ""), 120), "severity": i.get("severity"), "hosts": i.get("hosts", [])}
@@ -353,6 +356,11 @@ def to_events(result: dict[str, Any]) -> list[dict[str, Any]]:
     head["guard_notes"] = " | ".join(result.get("guard_notes") or [])
     if result["kind"] == "incident":
         head["alert"] = result.get("alert", "")
+        if result.get("alert_key"):
+            head["alert_key"] = result["alert_key"]           # az ismetles-felismeres kulcsa (recurrence.py)
+            head["alert_keys"] = json.dumps(result.get("alert_keys") or [result["alert_key"]], ensure_ascii=False)
+        if result.get("recurs_of"):
+            head["recurs_of"] = result["recurs_of"]
         if result.get("alert_items"):
             head["alert_items"] = json.dumps(result["alert_items"], ensure_ascii=False)
         if result.get("side_issues"):

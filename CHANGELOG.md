@@ -4,6 +4,18 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.8] - 2026-12-15
+
+### Added
+- Recurring incidents. When every alert of a new incident already belongs to an incident that opened within `RECUR_WINDOW_D` days (default 7) and is not resolved, the default `RECUR_MODE=fold` opens no new incident: no model call, no notification. The recurrence goes on the existing incident's timeline, and the incident list shows the number of occurrences and the last one. Measured on the lab's last 14 days: 87 incidents, 54 of them were repeats of a still-open incident.
+  - Same alert = same alert key (alert name and root). A correlated incident folds only if all of its alerts are in the earlier one.
+  - A resolved earlier incident gives a new incident with a link to it ("recurred after"), so a returning fault is analysed again.
+  - `RECUR_MODE=link`: a new incident with analysis, linked to the earlier one; `off`: the old behaviour.
+  - Any error during the check (log store, console database) opens a normal incident: the check never drops an alert.
+  - The incident record now stores its alert keys (`alert_key`, `alert_keys`) and the link (`recurs_of`). Incidents written before this version carry no key, so folding starts from the first incident created after the update.
+  - Metric: `aiops_alerts_suppressed_total{reason="recurrence"}`; log store event `kind:incident_recurrence`.
+- API: `occurrences`, `last_occurrence` and `recurs_of` in `GET /api/v1/incidents` and the incident detail; timeline events of kind `recurrence`.
+
 ## [2.1.0-alpha.7] - 2026-12-14
 
 ### Fixed

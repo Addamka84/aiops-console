@@ -61,6 +61,9 @@ CFG: dict[str, Any] = {
     "NOISE_ADVISOR": os.environ.get("NOISE_ADVISOR", "on"),                      # on | off: "valoszinuleg zaj" tanacs a novelty-leleteken (noisemodel.py; csak jelzes, nem szur)
     "CORRELATE_SETTLE_S": _env_int("CORRELATE_SETTLE_S", 90),                    # mp: ennyit vár az utolso rokon riasztas utan, mielott az incidens indul
     "CORRELATE_WINDOW_MIN": _env_int("CORRELATE_WINDOW_MIN", 10),                # perc: ennyin belul erkezo riasztasok lehetnek rokonok
+    # Ismetlodo incidensek (recurrence.py): ugyanaz a riasztas egy meg nyitott incidensre -> fold: csak bejegyzes, nincs uj elemzes
+    "RECUR_MODE": os.environ.get("RECUR_MODE", "fold"),                         # off | link | fold
+    "RECUR_WINDOW_D": _env_int("RECUR_WINDOW_D", 7),                             # nap: ennyi napon belul nyilt korabbi incidenshez kotunk
     # Modell-API: ollama (alap) | openai (OpenAI-kompatibilis: vLLM, NIM, llama.cpp-szerver...). A kulcs CSAK kornyezeti valtozo.
     "LLM_API": os.environ.get("LLM_API", "ollama"),
     "LLM_API_KEY": os.environ.get("LLM_API_KEY", "").strip(),

@@ -30,7 +30,7 @@ os.environ.setdefault("OLLAMA_URLS", REFUSED)
 # module -> global names that tests (or the code under test) change. Only modules already imported are handled.
 WATCHED = {
     "core": ("CFG", "TOPOLOGY", "RULES", "DIGEST_EXTRAS", "STATUS"),
-    "aiops": ("POOL", "_CHECK", "AUDIT_OUT", "_AUDIT_ANCHOR"),
+    "aiops": ("POOL", "STORE", "_CHECK", "AUDIT_OUT", "_AUDIT_ANCHOR"),
     "jobs": ("CHECKPOINT",),
     "metrics": ("SCHEMA",),
     "maintenance": ("_ACTIVE",),

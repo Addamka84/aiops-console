@@ -520,6 +520,29 @@ class Store:
             self._audit(actor, "incident.note", f"{inc}: {text[:120]}")
             self.db.commit()
 
+    def inc_add_recurrence(self, inc: str, body: dict[str, Any], actor: str = "aiops") -> int:
+        """Ismetlodo riasztas a (meg nyitott) incidensen (recurrence.py). Az allapotot nem valtoztatja, auditba nem kerul (nem emberi
+        muvelet; a VictoriaLogsba a pipeline kulon esemenyt ir). -> az elofordulasok szama az eredetivel egyutt."""
+        with self.lock:
+            self.db.execute("INSERT INTO inc_events (inc, ts, actor, kind, body) VALUES (?, ?, ?, 'recurrence', ?)",
+                            (inc, now_iso(), actor, json.dumps(body)))
+            n = self.db.execute("SELECT COUNT(*) FROM inc_events WHERE inc=? AND kind='recurrence'", (inc,)).fetchone()[0]
+            self.db.commit()
+        return int(n) + 1
+
+    def inc_recurrences(self, ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """-> {inc: {"count": elofordulasok az eredetivel, "last": az utolso ismetles ideje}} (csak ahol volt ismetles)."""
+        ids_l = list(ids)
+        out: dict[str, dict[str, Any]] = {}
+        with self.lock:
+            for i in range(0, len(ids_l), 500):
+                part = ids_l[i:i + 500]
+                q = (f"SELECT inc, COUNT(*) AS n, MAX(ts) AS last FROM inc_events WHERE kind='recurrence' AND inc IN ({','.join('?' * len(part))}) "
+                     "GROUP BY inc")
+                for r in self.db.execute(q, part):
+                    out[r["inc"]] = {"count": int(r["n"]) + 1, "last": r["last"]}
+        return out
+
     def inc_set_feedback(self, inc: str, fb: dict[str, Any], actor: str) -> None:
         """A legutobbi visszajelzes szamit (a minosegi statisztikaban); a korabbiak az idovonalon maradnak."""
         with self.lock:

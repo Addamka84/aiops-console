@@ -47,7 +47,7 @@ from notify import notify_test
 from redact import redact
 
 
-__version__ = "2.1.0-alpha.7"
+__version__ = "2.1.0-alpha.8"
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS: queue.Queue = queue.Queue()
@@ -252,6 +252,10 @@ def _make_incident_job(state: State, now: dt.datetime, items: list[dict[str, Any
     """Egy (vagy tobb, korrelalt) riasztas -> EGY incidens-munka. A bizonyitek elemenkent kerul be (alert_evidence)."""
     import correlation
     first = items[0]
+    keys = list(dict.fromkeys(str(it["key"]) for it in items))
+    recurs_of = _recurrence(now, items, keys)
+    if recurs_of is False:
+        return
     corr = correlation.analyze(core.TOPOLOGY, items) if core.TOPOLOGY and (len(items) > 1 or first["cis"]) else None
     text = first["text"] if len(items) == 1 else first["text"] + f"\n(+{len(items) - 1} related alert(s) grouped into this incident)"
     windows = [it["detector"]["window_min"] for it in items if it.get("detector")]
@@ -260,7 +264,9 @@ def _make_incident_job(state: State, now: dt.datetime, items: list[dict[str, Any
     job = {"kind": "incident", "id": jobqueue.new_id(), "created": time.time(), "attempts": 0, "key": first["key"], "alert_text": text, "alert_labels": labels,
            "items": [{"text": it["text"], "alert_labels": it["alert_labels"], "detector": it["detector"]} for it in items][:12],
            "correlation": corr,
-           "window_from": iso(now - dt.timedelta(minutes=lookback)), "window_to": iso(now)}
+           "window_from": iso(now - dt.timedelta(minutes=lookback)), "window_to": iso(now), "keys": keys[:12]}
+    if recurs_of:
+        job["recurs_of"] = recurs_of
     if len(items) == 1 and first["detector"]:
         job["detector"] = first["detector"]       # visszafele kompatibilis alak
     state["incident_times"] = [t for t in state.get("incident_times", []) if time.time() - t < 3600]
@@ -268,6 +274,42 @@ def _make_incident_job(state: State, now: dt.datetime, items: list[dict[str, Any
     state["pending"].append(job)
     metrics.INCIDENTS.inc(correlated="true" if len(items) > 1 else "false")
     log(f"incident scheduled: {first['key']} ({len(items)} alert(s))", event="incident.scheduled", alert_key=first["key"], alerts=len(items))
+
+
+def _recurrence(now: dt.datetime, items: list[dict[str, Any]], keys: list[str]) -> str | bool | None:
+    """Ismetlodo incidens (recurrence.py). -> False: osszevonva (nincs uj incidens); str: az uj incidens a korabbira hivatkozik;
+    None: uj, onallo incidens. Barmilyen hiba: None (az ismetles-felismeres nem nyelhet el riasztast)."""
+    mode = CFG.get("RECUR_MODE", "off")
+    if mode not in ("link", "fold") or STORE is None:
+        return None
+    import recurrence
+    try:
+        parent = recurrence.find_parent(keys, CFG.get("RECUR_WINDOW_D", 7))
+        if parent is None:
+            return None
+        state = (STORE.inc_meta([parent["id"]]).get(parent["id"]) or {}).get("state", "open")
+        what = recurrence.decide(mode, parent, state)
+        if what == "reopened":
+            log(f"alert recurred after its incident was resolved: {keys[0]} (was {parent['id']})", event="incident.recurred_after_resolve",
+                alert_key=keys[0], parent=parent["id"])
+            return str(parent["id"])
+        text = items[0]["text"] if len(items) == 1 else items[0]["text"] + f" (+{len(items) - 1} related)"
+        n = recurrence.record(STORE, parent["id"], keys[0], redact(text), what)
+    except Exception as e:  # noqa: BLE001 - lasd fent
+        log(f"recurrence check failed: {type(e).__name__}: {e}", key="recur_err", event="recurrence.check.failed", level="warning", error=type(e).__name__)
+        return None
+    try:
+        vlogs.vl_insert([{"_time": iso(utcnow()), "pipeline": "ai", "kind": "incident_recurrence", "parent": parent["id"], "alert_key": keys[0],
+                          "mode": what, "occurrence": str(n), "_msg": f"[aiops] recurrence #{n} of {parent['id']}: {keys[0]}"}])
+    except OSError as e:
+        log(f"VictoriaLogs write failed: {e}", key="vl_insert", event="vl.insert.failed", level="error", error=type(e).__name__)
+    if what == "fold":
+        STATUS["recurrences_folded"] = STATUS.get("recurrences_folded", 0) + 1
+        metrics.ALERTS_SUPPRESSED.inc(reason="recurrence")
+        log(f"recurring alert folded into {parent['id']} (occurrence {n}): {keys[0]}", event="incident.folded", alert_key=keys[0],
+            parent=parent["id"], occurrence=n)
+        return False
+    return str(parent["id"])
 
 
 def flush_alerts(state: State, now: dt.datetime) -> None:
@@ -314,6 +356,7 @@ def expire_jobs(state: State) -> None:
 
 
 POOL = None   # a service_loop aktualis EndpointPool-ja; az ellenorzo szal ezt vizsgalja
+STORE: Any = None   # a konzol tarja (service_loop allitja): az ismetlodo incidensek allapota es idovonala (recurrence.py)
 
 
 _CHECK: dict[str, Any] = {"pool": None, "last": 0.0}
@@ -455,7 +498,8 @@ def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
     """get_known: hivhato, ami az aktualis Known-t adja (a konfig valtozasat a konzol utan azonnal felveszi).
     store: a konfig-tar; ha van, az ujdonsag-eszlelo (novelty.py) is fut, es a napi osszefoglalo bemenete kap egy szakaszt.
     Leall (a mellekszalakkal egyutt): lifecycle.stop_all()."""
-    global POOL
+    global POOL, STORE
+    STORE = store
     pool, pool_key = None, None
     state = load_state()
     jobs.CHECKPOINT = lambda: save_state(state)     # a munka a VictoriaLogs-iras utan, az ertesites elott menti az allapotot (P2/9)
