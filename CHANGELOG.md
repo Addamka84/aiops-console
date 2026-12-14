@@ -4,6 +4,12 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.9] - 2026-12-15
+
+### Added
+- Host metrics: reboot detection. When a host's boot time (`node_boot_time_seconds`, Linux and FreeBSD exporters) falls in the window before the alert, the host gets an ABNORMAL flag: "host rebooted: booted 16:22 UTC (7 min before the alert), metrics stopped 16:15 UTC (7 min before boot)". The gap between the last sample with the old boot time and the new boot is the length of the outage. The model is told that alerts of that host and of the services depending on it in the same minutes are its consequence. Checked on the lab's NAS outage of 2026-12-13: the flag matches the logs (last line 16:15, boot 16:22).
+  - A change of the boot time smaller than 60 s (clock adjustment) is not a reboot.
+
 ## [2.1.0-alpha.8] - 2026-12-15
 
 ### Added

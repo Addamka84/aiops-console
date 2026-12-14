@@ -35,6 +35,8 @@ QUERIES: dict[str, str] = {
             '/max by(instance,mountpoint)(node_filesystem_size_bytes{{{sel},' + _FS + '}}))',
     "io": '100*max by(instance)(rate(node_disk_io_time_seconds_total{{{sel}}}[5m]))',
     "neterr": 'sum by(instance)(rate(node_network_receive_errs_total{{{sel}}}[5m])+rate(node_network_transmit_errs_total{{{sel}}}[5m]))',
+    # ujraindulas: a rendszerindulas ideje az ablakba esik (Linux es FreeBSD exporter is adja)
+    "boot": 'max by(instance)(node_boot_time_seconds{{{sel}}})',
 }
 # Eltereshatarok: (forro ertek, legalabb ennyi perc felette) vagy a 24 h atlagtol valo elteres
 HOT = {"cpu": 85.0, "load": 1.5, "io": 90.0}
@@ -44,11 +46,12 @@ SWAP_MAX, SWAP_RISE = 50.0, 10.0
 DISK_FULL, DISK_RISE = 90.0, 5.0
 CPU_RISE = 30.0
 NETERR = 0.1
+BOOT_JITTER_S = 60      # a boot-ido orajaritas miatt nehany mp-et mozoghat: ennel kisebb valtozas nem ujraindulas
 
 INSTANCE_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 
 PROMPT_EXTRA = """
-A "Host metrics" section shows resource usage measured on the hosts (node_exporter) before the alert, compared with the previous day. Use it to confirm or rule out resource causes (full disk, memory pressure, CPU or I/O saturation, a host that stopped answering). Name a metric as the cause ONLY if its line says ABNORMAL and its timing fits the alert; "normal" means that host's resources are not the cause. Never invent metric values."""
+A "Host metrics" section shows resource usage measured on the hosts (node_exporter) before the alert, compared with the previous day. Use it to confirm or rule out resource causes (full disk, memory pressure, CPU or I/O saturation, a host that stopped answering). Name a metric as the cause ONLY if its line says ABNORMAL and its timing fits the alert; "normal" means that host's resources are not the cause. A "host rebooted" flag means the host was down and started again at that time (a crash, a power loss or a planned restart; the metrics alone cannot tell which): alerts of that host and of the services depending on it in the same minutes are its consequence. Never invent metric values."""
 
 
 def enabled() -> bool:
@@ -141,7 +144,7 @@ def collect(hosts: list[str], t_to: dt.datetime, minutes: int, get: Callable[...
         # 'up'-nal a "base" azt jelzi, volt-e a gepnek adata az ablak ELOTT (24 oran belul): ha nem, ujonnan felvett gep,
         # es az ablak eleji hiany nem leallas (2026-12-14: a nihil es a projektor az elso percben "60 perce nem valaszol" volt).
         bq = f"max_over_time(({q})[24h] offset {minutes}m)" if key == "up" else f"avg_over_time(({q})[24h:5m] offset {minutes}m)"
-        base_rows = get("/api/v1/query", {"query": bq, "time": end})
+        base_rows = [] if key == "boot" else get("/api/v1/query", {"query": bq, "time": end})
         base = {(r.get("metric", {}).get("instance"), r.get("metric", {}).get("mountpoint", "")): _f((r.get("value") or [None, None])[1])
                 for r in base_rows}
         for r in rng:
@@ -151,6 +154,11 @@ def collect(hosts: list[str], t_to: dt.datetime, minutes: int, get: Callable[...
             pts = [(v[0], _f(v[1])) for v in r.get("values") or [] if isinstance(v, list) and len(v) == 2]
             vals = [x for _, x in pts if x is not None]
             if not vals:
+                continue
+            if key == "boot":
+                b = _boot(pts, start, end)
+                if b:
+                    snap["hosts"][inst]["boot"] = b
                 continue
             mount = r.get("metric", {}).get("mountpoint", "")
             row: dict[str, Any] = {"last": round(vals[-1], 2), "max": round(max(vals), 2), "min": round(min(vals), 2), "n": len(vals),
@@ -180,6 +188,24 @@ def collect(hosts: list[str], t_to: dt.datetime, minutes: int, get: Callable[...
     return snap
 
 
+def _boot(pts: list[tuple[Any, float | None]], start: int, end: int) -> dict[str, Any] | None:
+    """Ujraindulas az ablakban: a legutobbi boot-ido az ablakba esik (vagy az ablakon belul valtozott). -> {at, uptime_min, stopped}
+    ('stopped': az utolso minta a regi boot-idovel, ha volt; a ketto kozti res a leallas hossza) vagy None."""
+    vals = [(_f(t), x) for t, x in pts if x is not None and _f(t) is not None]
+    if not vals:
+        return None
+    boot = vals[-1][1]
+    if not start - STEP_S <= boot <= end:      # a gep az ablak elott indult: nincs ujraindulas
+        return None
+    before = [t for t, x in vals if boot - x >= BOOT_JITTER_S]
+    out: dict[str, Any] = {"at": iso(dt.datetime.fromtimestamp(boot, dt.timezone.utc)), "uptime_min": max(0, int(end - boot) // 60)}
+    if before:
+        stopped = max(t for t in before if t is not None)
+        out["stopped"] = iso(dt.datetime.fromtimestamp(stopped, dt.timezone.utc))
+        out["gap_min"] = max(0, int(boot - stopped) // 60)
+    return out
+
+
 def _disk_flag(d: dict[str, Any]) -> bool:
     return d["last"] >= DISK_FULL or (d.get("base") is not None and d["last"] - d["base"] >= DISK_RISE)
 
@@ -191,6 +217,10 @@ def _avg(row: dict[str, Any], fmt: str) -> str:
 def flags(m: dict[str, Any]) -> list[str]:
     """Az eltero ertekek rovid, angol leirasa (a promptba es a UI-ra)."""
     out: list[str] = []
+    b = m.get("boot")
+    if b:
+        out.append(f"host rebooted: booted {b['at'][11:16]} UTC ({b['uptime_min']} min before the alert)"
+                   + (f", metrics stopped {b['stopped'][11:16]} UTC ({b.get('gap_min', 0)} min before boot)" if b.get("stopped") else ""))
     up = m.get("up") or {}
     if up.get("down_min"):
         out.append(f"host or exporter not answering for {up['down_min']} min")

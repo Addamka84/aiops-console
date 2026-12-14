@@ -141,6 +141,34 @@ class Collect(VmBase):
         snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d))
         self.assertEqual(snap["hosts"]["homesrv"]["up"]["down_min"], 3)
 
+    def test_reboot_inside_window_is_flagged_with_the_gap(self):
+        boot = END - 20 * 60                      # 20 perce indult; elotte 9 mintanyi (10 perc) res
+        old = END - 30 * 24 * 3600
+        vals = [old] * 31 + [None] * 9 + [boot] * 21
+        d = normal_data()
+        d["boot"] = [{"metric": {"instance": "homesrv"}, "values": [[END - (60 - i) * 60, str(v)] for i, v in enumerate(vals) if v is not None]}]
+        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d))
+        b = snap["hosts"]["homesrv"]["boot"]
+        self.assertEqual((b["uptime_min"], b["gap_min"]), (20, 10))
+        self.assertEqual(b["stopped"], core.iso(dt.datetime.fromtimestamp(END - 30 * 60, dt.timezone.utc)))
+        self.assertIn("host rebooted: booted 06:54 UTC (20 min before the alert), metrics stopped 06:44 UTC (10 min before boot)",
+                      snap["hosts"]["homesrv"]["flags"])
+        self.assertIn("ABNORMAL", vmetrics.describe(snap)[1])
+
+    def test_boot_long_before_the_window_or_jitter_is_not_a_reboot(self):
+        old = END - 3 * 24 * 3600
+        d = normal_data()
+        d["boot"] = [series("homesrv", [old] * 30 + [old + 1] * 31)]
+        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d))
+        self.assertNotIn("boot", snap["hosts"]["homesrv"])
+        self.assertEqual(snap["hosts"]["homesrv"]["flags"], [])
+
+    def test_booted_in_window_without_earlier_samples(self):
+        d = normal_data(n=11)
+        d["boot"] = [series("homesrv", [END - 12 * 60] * 11)]
+        b = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d))["hosts"]["homesrv"]["boot"]
+        self.assertEqual((b["uptime_min"], "stopped" in b), (12, False))
+
     def test_swap_and_net_errors(self):
         d = normal_data()
         d["swap"] = [series("homesrv", [70] * 61)]
@@ -156,7 +184,7 @@ class Collect(VmBase):
         self.assertTrue(all('instance=~"homesrv|homenas2"' in p["query"] for p in rng))
         self.assertTrue(all(p["start"] == END - 1800 and p["end"] == END for p in rng))
         base = [p["query"] for path, p in vm.calls if path.endswith("/query")]
-        self.assertEqual(len(base), len(vmetrics.QUERIES))
+        self.assertEqual(len(base), len(vmetrics.QUERIES) - 1)          # a boot-idonek nincs elozo napi alapja
         self.assertEqual([q for q in base if q.startswith("max_over_time((up")], ['max_over_time((up{job="node",instance=~"homesrv|homenas2"})[24h] offset 30m)'])
         self.assertTrue(all(q.startswith("avg_over_time((") and q.endswith("[24h:5m] offset 30m)") for q in base if not q.startswith("max_over_time((up")))
 
