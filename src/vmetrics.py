@@ -138,14 +138,18 @@ def collect(hosts: list[str], t_to: dt.datetime, minutes: int, get: Callable[...
     for key, tmpl in QUERIES.items():
         q = tmpl.format(sel=sel)
         rng = get("/api/v1/query_range", {"query": q, "start": start, "end": end, "step": f"{STEP_S}s"})
-        base_rows = [] if key == "up" else get("/api/v1/query", {"query": f"avg_over_time(({q})[24h:5m] offset {minutes}m)", "time": end})
+        # 'up'-nal a "base" azt jelzi, volt-e a gepnek adata az ablak ELOTT (24 oran belul): ha nem, ujonnan felvett gep,
+        # es az ablak eleji hiany nem leallas (2026-12-14: a nihil es a projektor az elso percben "60 perce nem valaszol" volt).
+        bq = f"max_over_time(({q})[24h] offset {minutes}m)" if key == "up" else f"avg_over_time(({q})[24h:5m] offset {minutes}m)"
+        base_rows = get("/api/v1/query", {"query": bq, "time": end})
         base = {(r.get("metric", {}).get("instance"), r.get("metric", {}).get("mountpoint", "")): _f((r.get("value") or [None, None])[1])
                 for r in base_rows}
         for r in rng:
             inst = r.get("metric", {}).get("instance")
             if inst not in snap["hosts"]:
                 continue
-            vals = [x for x in (_f(v[1]) for v in r.get("values") or [] if isinstance(v, list) and len(v) == 2) if x is not None]
+            pts = [(v[0], _f(v[1])) for v in r.get("values") or [] if isinstance(v, list) and len(v) == 2]
+            vals = [x for _, x in pts if x is not None]
             if not vals:
                 continue
             mount = r.get("metric", {}).get("mountpoint", "")
@@ -154,7 +158,12 @@ def collect(hosts: list[str], t_to: dt.datetime, minutes: int, get: Callable[...
             if key in HOT:
                 row["hot_min"] = sum(1 for x in vals if x >= HOT[key]) * STEP_S // 60
             if key == "up":
-                row["down_min"] = (sum(1 for x in vals if x < 1) + max(0, expected - len(vals))) * STEP_S // 60
+                missing = max(0, expected - len(vals))
+                if row["base"] is None:     # uj gep: az elso minta elotti resz nem leallas
+                    first = _f(next((t for t, x in pts if x is not None), start)) or start
+                    missing = max(0, missing - max(0, -(-int(first - start) // STEP_S)))   # felfele kerekitve (a VM a lepesracshoz igazit)
+                    row["new"] = True
+                row["down_min"] = (sum(1 for x in vals if x < 1) + missing) * STEP_S // 60
             if key == "disk":
                 row["mount"] = _mount(str(mount))
                 snap["hosts"][inst].setdefault("disks", []).append(row)

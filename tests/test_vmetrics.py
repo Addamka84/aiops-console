@@ -33,7 +33,7 @@ class FakeVM:
     def key_of(self, q):
         for k, tmpl in vmetrics.QUERIES.items():
             head = tmpl.split("{{")[0]
-            if q.startswith(head) or q.startswith("avg_over_time((" + head):
+            if q.startswith(head) or q.startswith("avg_over_time((" + head) or q.startswith("max_over_time((" + head):
                 return k
         return None
 
@@ -123,8 +123,23 @@ class Collect(VmBase):
     def test_gap_in_up_counts_as_down(self):
         d = normal_data()
         d["up"] = [series("homesrv", [1] * 30 + [0] * 10)]       # 40 minta a 61-bol: 10 nulla + 21 hianyzo
-        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d))
+        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d, base={"up": [({"instance": "homesrv"}, 1)]}))
         self.assertEqual(snap["hosts"]["homesrv"]["up"]["down_min"], 31)
+
+    def test_new_host_leading_gap_is_not_down(self):
+        # 2026-12-14: a frissen felvett gepnek az ablak elott nincs adata; az elso minta elotti resz nem leallas
+        d = normal_data()
+        d["up"] = [series("homesrv", [1] * 2)]
+        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d))
+        self.assertEqual(snap["hosts"]["homesrv"]["up"]["down_min"], 0)
+        self.assertTrue(snap["hosts"]["homesrv"]["up"]["new"])
+        self.assertEqual(snap["hosts"]["homesrv"]["flags"], [])
+
+    def test_new_host_zero_after_start_still_counts(self):
+        d = normal_data()
+        d["up"] = [series("homesrv", [1] * 5 + [0] * 3)]
+        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d))
+        self.assertEqual(snap["hosts"]["homesrv"]["up"]["down_min"], 3)
 
     def test_swap_and_net_errors(self):
         d = normal_data()
@@ -141,7 +156,9 @@ class Collect(VmBase):
         self.assertTrue(all('instance=~"homesrv|homenas2"' in p["query"] for p in rng))
         self.assertTrue(all(p["start"] == END - 1800 and p["end"] == END for p in rng))
         base = [p["query"] for path, p in vm.calls if path.endswith("/query")]
-        self.assertTrue(all(q.startswith("avg_over_time((") and q.endswith("[24h:5m] offset 30m)") for q in base))
+        self.assertEqual(len(base), len(vmetrics.QUERIES))
+        self.assertEqual([q for q in base if q.startswith("max_over_time((up")], ['max_over_time((up{job="node",instance=~"homesrv|homenas2"})[24h] offset 30m)'])
+        self.assertTrue(all(q.startswith("avg_over_time((") and q.endswith("[24h:5m] offset 30m)") for q in base if not q.startswith("max_over_time((up")))
 
 
 class Context(VmBase):

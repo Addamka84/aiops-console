@@ -4,6 +4,11 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.7] - 2026-12-14
+
+### Fixed
+- Host metrics: a host that was just added to the metric collection was flagged as "host or exporter not answering for 60 min", because the missing samples at the start of the window counted as downtime. Now the gap before the first sample counts as downtime only if the host had data in the 24 hours before the window. Real outages (`up` = 0, or missing samples after the first one) are still flagged.
+
 ## [2.1.0-alpha.6] - 2026-12-13
 
 ### Added
