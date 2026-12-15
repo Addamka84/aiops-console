@@ -19,6 +19,8 @@ from store import Store  # noqa: E402
 
 P = "incident-2026-12-14T00:07:58Z"
 KEY = "GapHomesrv3ImmichServer|homesrv3"
+RK = recurrence.item_key({"key": KEY, "alert_labels": []})
+NFS = recurrence.item_key({"key": "NFS|homenas2", "alert_labels": []})
 
 
 class Recurrence(IsolatedTestCase):
@@ -26,11 +28,12 @@ class Recurrence(IsolatedTestCase):
         self.saved = (vlogs.vl_query, vlogs.vl_insert)
         self.qs: list[str] = []
         self.inserted: list[dict] = []
-        self.heads = [{"_time": "2026-12-14T00:07:58Z", "id": P, "alert_key": KEY, "alert_keys": json.dumps([KEY, "NFS|homenas2"])}]
+        self.heads = [{"_time": "2026-12-14T00:07:58Z", "id": P, "recur_key": RK, "recur_keys": json.dumps([RK, NFS])},
+                      {"_time": "2026-12-13T00:07:58Z", "id": "incident-2026-12-13T00:07:58Z", "recur_key": "Other|monitor=x"}]
 
         def fake_q(q, timeout=None, **kw):
             self.qs.append(q)
-            return list(self.heads) if "kind:incident" in q and json.dumps(KEY) in q else []
+            return list(self.heads) if "kind:incident" in q and "recur_key:*" in q else []
         vlogs.vl_query = fake_q
         vlogs.vl_insert = lambda ev: self.inserted.extend(ev)
         self.store = Store()
@@ -83,7 +86,7 @@ class Recurrence(IsolatedTestCase):
         self.alert(key="Other|x", text="something else")
         self.assertEqual(len(self.state["pending"]), 2)
         self.assertTrue(all("recurs_of" not in j for j in self.state["pending"]))
-        self.assertEqual(self.state["pending"][1]["keys"], ["Other|x"])
+        self.assertEqual(self.state["pending"][1]["keys"], ["Other|root=x"])
 
     def test_correlated_incident_folds_only_if_every_key_is_known(self):
         aiops._make_incident_job(self.state, core.utcnow(), [
@@ -109,10 +112,27 @@ class Recurrence(IsolatedTestCase):
     def test_head_carries_keys_and_link(self):
         res = {"kind": "incident", "summary": "s", "model": "m", "endpoint": "e", "window": "w", "all_clear": False, "issues": [],
                "dropped_known": 0, "secs": 1, "prompt_tokens": 1, "out_tokens": 1, "alert": "a", "alert_key": KEY,
-               "alert_keys": [KEY, "NFS|homenas2"], "recurs_of": P}
+               "recur_keys": [RK, NFS], "recurs_of": P}
         head = jobs.to_events(res)[0]
-        self.assertEqual((head["alert_key"], json.loads(head["alert_keys"]), head["recurs_of"]), (KEY, [KEY, "NFS|homenas2"], P))
-        self.assertNotIn("alert_key", jobs.to_events(dict(res, alert_key=""))[0])
+        self.assertEqual((head["alert_key"], head["recur_key"], json.loads(head["recur_keys"]), head["recurs_of"]), (KEY, RK, [RK, NFS], P))
+        self.assertNotIn("recur_key", jobs.to_events(dict(res, recur_keys=[]))[0])
+
+    def test_item_key_separates_kuma_monitors_and_hosts(self):
+        kuma = lambda m: {"key": "KumaMonitorDown|", "alert_labels": [{"alertname": "KumaMonitorDown", "severity": "medium", "monitor": m}]}
+        self.assertEqual(recurrence.item_key(kuma("Game")), "KumaMonitorDown|monitor=Game")
+        self.assertNotEqual(recurrence.item_key(kuma("Game")), recurrence.item_key(kuma("Panel-GalayTab2")))
+        j = {"key": "JournaldCritical|", "alert_labels": [{"alertname": "JournaldCritical", "host": "nihil", "SYSLOG_IDENTIFIER": "sshd-session"},
+                                                         {"alertname": "JournaldCritical", "host": "homesrv3", "SYSLOG_IDENTIFIER": "kernel"}]}
+        self.assertEqual(recurrence.item_key(j), "JournaldCritical|SYSLOG_IDENTIFIER=kernel,SYSLOG_IDENTIFIER=sshd-session,host=homesrv3,host=nihil")
+        self.assertEqual(recurrence.item_key({"key": "NFS|homenas2", "alert_labels": []}), "NFS|root=homenas2")
+
+    def test_other_kuma_monitor_does_not_fold(self):
+        self.heads = [{"_time": "2026-12-15T00:55:49Z", "id": P, "recur_key": "KumaMonitorDown|monitor=Game"}]
+        aiops.queue_alert(self.state, core.utcnow(), "KumaMonitorDown|", "tablet down",
+                          [{"alertname": "KumaMonitorDown", "monitor": "Panel-GalayTab2"}])
+        self.assertEqual(len(self.state["pending"]), 1)
+        aiops.queue_alert(self.state, core.utcnow(), "KumaMonitorDown|", "game down", [{"alertname": "KumaMonitorDown", "monitor": "Game"}])
+        self.assertEqual(len(self.state["pending"]), 1)                                  # ugyanaz a monitor: osszevonva
 
     def test_decide(self):
         self.assertEqual(recurrence.decide("fold", None, None), "new")
@@ -128,7 +148,7 @@ class ConsoleView(IsolatedTestCase):
         from fastapi.testclient import TestClient
         self.saved = vlogs.vl_query
         head = {"_time": "2026-12-14T00:07:58Z", "id": P, "_msg": "[AI incident] s", "alert": "a", "max_severity": "low", "issue_count": "0",
-                "alert_key": KEY, "recurs_of": "incident-2026-12-10T00:08:28Z"}
+                "alert_key": KEY, "recur_key": RK, "recurs_of": "incident-2026-12-10T00:08:28Z"}
         vlogs.vl_query = lambda q, timeout=None, **kw: [head] if "kind:incident" in q else []
         self.rt = runtime.Runtime(Store())
         self.rt.bootstrap()

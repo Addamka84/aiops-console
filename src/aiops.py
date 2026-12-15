@@ -47,7 +47,7 @@ from notify import notify_test
 from redact import redact
 
 
-__version__ = "2.1.0-alpha.9"
+__version__ = "2.1.0-alpha.10"
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS: queue.Queue = queue.Queue()
@@ -252,7 +252,8 @@ def _make_incident_job(state: State, now: dt.datetime, items: list[dict[str, Any
     """Egy (vagy tobb, korrelalt) riasztas -> EGY incidens-munka. A bizonyitek elemenkent kerul be (alert_evidence)."""
     import correlation
     first = items[0]
-    keys = list(dict.fromkeys(str(it["key"]) for it in items))
+    import recurrence
+    keys = list(dict.fromkeys(recurrence.item_key(it) for it in items))
     recurs_of = _recurrence(now, items, keys)
     if recurs_of is False:
         return

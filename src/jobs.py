@@ -229,7 +229,7 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
     if job["kind"] == "incident":
         result["alert"] = redact(job.get("alert_text", ""))
         result["alert_key"] = job.get("key", "")
-        result["alert_keys"] = [str(k) for k in (job.get("keys") or [job.get("key", "")]) if k][:12]
+        result["recur_keys"] = [str(k) for k in (job.get("keys") or []) if k][:12]
         if job.get("recurs_of"):
             result["recurs_of"] = str(job["recurs_of"])
         result["alert_items"] = [redact(str(it.get("text", "")))[:300] for it in (job.get("items") or [])][:12]
@@ -357,8 +357,10 @@ def to_events(result: dict[str, Any]) -> list[dict[str, Any]]:
     if result["kind"] == "incident":
         head["alert"] = result.get("alert", "")
         if result.get("alert_key"):
-            head["alert_key"] = result["alert_key"]           # az ismetles-felismeres kulcsa (recurrence.py)
-            head["alert_keys"] = json.dumps(result.get("alert_keys") or [result["alert_key"]], ensure_ascii=False)
+            head["alert_key"] = result["alert_key"]
+        if result.get("recur_keys"):                          # az ismetles-felismeres kulcsai (recurrence.item_key)
+            head["recur_key"] = result["recur_keys"][0]
+            head["recur_keys"] = json.dumps(result["recur_keys"], ensure_ascii=False)
         if result.get("recurs_of"):
             head["recurs_of"] = result["recurs_of"]
         if result.get("alert_items"):

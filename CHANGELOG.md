@@ -4,6 +4,11 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.10] - 2026-12-15
+
+### Fixed
+- Recurring incidents (alpha.8): the key was the alert name and the alert root only. For alerts without a root (Uptime Kuma, journal errors) every monitor or host got the same key, so a tablet going down could have been folded into an open game-server incident. The key now also has the identifying labels of the alert (`monitor`, `host`, `SYSLOG_IDENTIFIER`, `appname`, `root`), stored on the incident as `recur_key` / `recur_keys`. Incidents written by alpha.8–9 are not used for folding (no fold had happened with the old key), so folding starts again from the first incident created after the update.
+
 ## [2.1.0-alpha.9] - 2026-12-15
 
 ### Added
