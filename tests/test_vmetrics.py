@@ -189,6 +189,15 @@ class Collect(VmBase):
         self.assertTrue(all(q.startswith("avg_over_time((") and q.endswith("[24h:5m] offset 30m)") for q in base if not q.startswith("max_over_time((up")))
 
 
+    def test_cpu_and_load_fall_back_to_recorded_series(self):
+        # HA Pi (Glances): nincs node_cpu_seconds_total, a logstack 'normalize' szabalyai rogzitik a szazalekot es a magszamot
+        sel = vmetrics._sel(["homeassistant"])
+        cpu, load = vmetrics.QUERIES["cpu"].format(sel=sel), vmetrics.QUERIES["load"].format(sel=sel)
+        self.assertIn(' or max by(instance)(instance:cpu_busy:percent{job="node",instance=~"homeassistant"})', cpu)
+        self.assertTrue(load.endswith(' or max by(instance)(instance:cpu_cores:count{job="node",instance=~"homeassistant"}))'))
+        self.assertTrue(load.startswith('max by(instance)(node_load5{job="node",instance=~"homeassistant"}) / (count by(instance)'))
+
+
 class Context(VmBase):
     JOB = {"kind": "incident", "alert_text": "disk alert on homesrv"}
 

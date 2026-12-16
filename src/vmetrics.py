@@ -1,5 +1,6 @@
 """Gepmetrikak az incidens-elemzeshez (metrika-grafana terv, 3. fazis): a riasztasban, a korrelacioban es a bizonyito sorokban szereplo
-gepek node_exporter-metrikai a VictoriaMetricsbol, az incidens elotti ablakbol (alapbol 60 perc), az elozo nap atlagahoz merve.
+gepek node_exporter-metrikai (a HA Pi Glances- es az OPNsense FreeBSD-metrikai a logstack 'normalize' rogzito szabalyaival
+node_exporter-nevekre hozva) a VictoriaMetricsbol, az incidens elotti ablakbol (alapbol 60 perc), az elozo nap atlagahoz merve.
 
 A modell rovid, rogzitett formaju sorokat kap: gepenkent egy sort, "ABNORMAL" jelolessel, ha valami eltér (megtelo lemez, tartos CPU-
 vagy memorianyomas, I/O-telites, halozati hiba, a gep vagy az exporter nem valaszol), kulonben "normal" + a fobb ertekek (ez kizarja
@@ -27,8 +28,11 @@ _FS = 'fstype=~"ext4|xfs|btrfs|zfs",mountpoint!~"/export.*"'
 # kulcs -> (PromQL a {sel} helyen a gep-szurovel, csoportosito cimkek)
 QUERIES: dict[str, str] = {
     "up": 'up{{{sel}}}',
-    "cpu": '100*(1-avg by(instance)(rate(node_cpu_seconds_total{{{sel},mode="idle"}}[5m])))',
-    "load": 'max by(instance)(node_load5{{{sel}}}) / count by(instance)(node_cpu_seconds_total{{{sel},mode="idle"}})',
+    # CPU-szamlalo nelkuli forras (HA Pi Glances, a logstack 'normalize' szabalyai): a rogzitett szazalek / magszam a tartalek
+    "cpu": '100*(1-avg by(instance)(rate(node_cpu_seconds_total{{{sel},mode="idle"}}[5m])))'
+           ' or max by(instance)(instance:cpu_busy:percent{{{sel}}})',
+    "load": 'max by(instance)(node_load5{{{sel}}}) / (count by(instance)(node_cpu_seconds_total{{{sel},mode="idle"}})'
+            ' or max by(instance)(instance:cpu_cores:count{{{sel}}}))',
     "mem": '100*(1-max by(instance)(node_memory_MemAvailable_bytes{{{sel}}})/max by(instance)(node_memory_MemTotal_bytes{{{sel}}}))',
     "swap": '100*(1-max by(instance)(node_memory_SwapFree_bytes{{{sel}}})/(max by(instance)(node_memory_SwapTotal_bytes{{{sel}}})>0))',
     "disk": '100*(1-max by(instance,mountpoint)(node_filesystem_avail_bytes{{{sel},' + _FS + '}})'

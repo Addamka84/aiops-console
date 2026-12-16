@@ -4,6 +4,11 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.12] - 2026-12-16
+
+### Changed
+- Host metrics also cover hosts without CPU counters. The CPU and load queries fall back to the recorded series `instance:cpu_busy:percent` and `instance:cpu_cores:count` where `node_cpu_seconds_total` is missing. The logstack `normalize` recording rules provide them for the Home Assistant Pi (Glances over InfluxDB), together with node_exporter-named memory, swap, filesystem, boot-time and `up` series; they also give OPNsense (FreeBSD node_exporter) the Linux memory and swap names. Hosts with node_exporter are unchanged.
+
 ## [2.1.0-alpha.11] - 2026-12-16
 
 ### Added
