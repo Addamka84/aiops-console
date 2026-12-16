@@ -9,7 +9,7 @@
 
 services:
   aiops:
-    image: ghcr.io/OWNER/aiops-console:v2.1.0-alpha.12
+    image: ghcr.io/OWNER/aiops-console:v2.1.0-alpha.13
     container_name: aiops
     restart: unless-stopped
     environment:

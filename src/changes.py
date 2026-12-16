@@ -7,6 +7,10 @@ Ket felhasznalas:
 2. A naplogyujto lanc sajat ujrainditasa (PIPELINE_CONTAINERS, alapbol a logstack) utan PIPELINE_QUIET_MIN percig a naplotovabbitas
    tunetei (journal-upload / rsyslog hiba, Gap* / *Silent riasztas) nem nyitnak incidenst, csak naplozodnak (2026-12-14: a logstack
    frissitese 13:29-kor egy hamis "Log Aggregation Failure" incidenst szult).
+Home Assistant OS (2.1.0-alpha.13): a bovitmenyek (appok) es a Core nem a Vectoron at futo konteinerek, ezert a Supervisor naplojabol
+(appname hassio_supervisor) jon a valtozas: bovitmenyfrissites ("Updating image A:v1 to A:v2"), Core-frissites ("Updating Home Assistant
+to version") es Core-ujrainditas ("Restarting homeassistant"). A sima bovitmenyinditas nem valtozas (a watchdog is ezt naplozza, pl. egy
+osszeomlasi hurokban).
 Hiba eseten (VictoriaLogs nem valaszol) nincs szakasz es nincs elnyomas: a riasztas a szokasos uton megy."""
 import datetime as dt
 import re
@@ -16,10 +20,14 @@ import vlogs
 from core import CFG, iso
 
 PROMPT_EXTRA = """
-A "Recent changes" section lists containers that were recreated (a stack update or redeploy) shortly before the alert. Alerts about those services, about log shipping to them, or about the hosts and services that depend on them in the minutes after the change are most likely a side effect of the change: say so in the summary and do not rate them above low unless the evidence shows the problem continued after the change completed. A change does not explain alerts of unrelated hosts or services."""
+A "Recent changes" section lists changes shortly before the alert: containers that were recreated (a stack update or redeploy), and Home Assistant app updates, Core updates and Core restarts. Alerts about those services, about log shipping to them, or about the hosts and services that depend on them in the minutes after the change are most likely a side effect of the change: say so in the summary and do not rate them above low unless the evidence shows the problem continued after the change completed. A change does not explain alerts of unrelated hosts or services."""
 
 PIPELINE_IDS = ("systemd-journal-upload", "rsyslogd", "rsyslog", "vector")
 _TS_RX = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
+SUPERVISOR_APP = "hassio_supervisor"
+_HA_UPDATE_RX = re.compile(r"\[supervisor\.docker\.app\] Updating image (\S+):(\S+) to (\S+):(\S+)")
+_HA_CORE_RX = re.compile(r"\[supervisor\.homeassistant\.core\] Updating Home Assistant to version (\S+)")
+_HA_RESTART_RX = re.compile(r"\[supervisor\.docker\.manager\] Restarting homeassistant\b")
 
 
 def _ts(s: Any) -> dt.datetime | None:
@@ -42,6 +50,7 @@ def recent(t: dt.datetime, minutes: int) -> list[dict[str, Any]]:
         c = _ts(r.get("container_created_at"))
         if c is not None and since <= c <= t:
             found.append((str(r.get("host") or "?"), c, str(r.get("container_name") or "?")))
+    found.extend(x for x in ha_changes(t0, t1) if since <= x[1] <= t)
     # Egy valtozas = egy gep konteinerei, amelyek egymastol legfeljebb 2 percen belul jottek letre (egy stackfrissites)
     out: list[dict[str, Any]] = []
     for h, c, name in sorted(found, key=lambda x: (x[0], x[1])):
@@ -54,8 +63,46 @@ def recent(t: dt.datetime, minutes: int) -> list[dict[str, Any]]:
     return [{"host": e["host"], "at": iso(e["at"]), "containers": sorted(e["containers"])[:20]} for e in sorted(out, key=lambda x: x["at"])]
 
 
+def _app_name(image: str) -> str:
+    """ghcr.io/esphome/esphome-hassio -> esphome-hassio; 9d859788/aarch64-addon-strimmer -> strimmer;
+    ghcr.io/music-assistant/server -> music-assistant/server (az altalanos nevhez a tulajdonos is kell)."""
+    parts = image.split("/")
+    name = re.sub(r"^(aarch64|amd64|armv7|armhf|i386)-addon-", "", parts[-1])
+    if name in ("server", "app", "addon", "core", "main") and len(parts) > 1:
+        name = parts[-2] + "/" + name
+    return name[:60]
+
+
+def ha_changes(t0: str, t1: str) -> list[tuple[str, dt.datetime, str]]:
+    """Home Assistant OS valtozasai a Supervisor naplojabol: [(gep, ido, leiras)]. Hiba: ures lista (a konteneres resz megmarad)."""
+    q = (f'_time:[{t0}, {t1}] appname:={SUPERVISOR_APP} ("Updating image" OR "Updating Home Assistant to version" OR '
+         f'"Restarting homeassistant") | fields _time, host, _msg | limit 200')
+    try:
+        rows = vlogs.vl_query(q, timeout=10)
+    except (OSError, ValueError):
+        return []
+    out: list[tuple[str, dt.datetime, str]] = []
+    for r in rows:
+        at = _ts(r.get("_time"))
+        if at is None:
+            continue
+        msg = str(r.get("_msg", ""))
+        label = ""
+        m = _HA_UPDATE_RX.search(msg)
+        if m and not m.group(3).endswith("-homeassistant"):    # a Core kepe: a "Updating Home Assistant to version" sor irja le
+            label = f"app update {_app_name(m.group(3))} {m.group(2)[:20]} -> {m.group(4)[:20]}"
+        elif (m2 := _HA_CORE_RX.search(msg)):
+            label = f"Home Assistant Core update to {m2.group(1)[:20]}"
+        elif _HA_RESTART_RX.search(msg):
+            label = "Home Assistant Core restart"
+        host = str(r.get("host") or "homeassistant")
+        if label and not any(h == host and x == label for h, _, x in out):   # a Supervisor egy frissitest tobbszor is naplozhat
+            out.append((host, at, label))
+    return out
+
+
 def describe(changes: list[dict[str, Any]], t: dt.datetime) -> list[str]:
-    lines = ["== Recent changes (containers recreated before the alert, e.g. a stack update; from the container logs):"]
+    lines = ["== Recent changes (before the alert: recreated containers, e.g. a stack update, and Home Assistant app/Core updates and restarts):"]
     for c in changes:
         at = _ts(c["at"]) or t
         lines.append(f"- {c['host']} {c['at'][11:16]} UTC ({max(0, int((t - at).total_seconds()) // 60)} min before the alert): "

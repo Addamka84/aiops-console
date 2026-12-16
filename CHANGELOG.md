@@ -4,6 +4,11 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.13] - 2026-12-17
+
+### Added
+- Recent changes also list Home Assistant OS changes, read from the Supervisor log (`hassio_supervisor`): app updates ("app update esphome-hassio 2026.11.3 -> 2026.12.0"), Core updates and Core restarts. A plain app start is not a change (the watchdog logs the same line, e.g. in a crash loop). If this query fails, the container changes are still listed.
+
 ## [2.1.0-alpha.12] - 2026-12-16
 
 ### Changed
