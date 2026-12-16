@@ -52,7 +52,7 @@ def alert_labels(alerts_json: str | bytes | None, alertname: str = "", limit: in
     for a in arr if isinstance(arr, list) else []:
         lab = a.get("labels") if isinstance(a, dict) else None
         if isinstance(lab, dict):
-            out.append({k: str(lab[k])[:80] for k in ("alertname", "host", "SYSLOG_IDENTIFIER", "appname", "severity", "monitor", "root") if k in lab})
+            out.append({k: str(lab[k])[:80] for k in ("alertname", "host", "SYSLOG_IDENTIFIER", "appname", "severity", "monitor", "root", "mountpoint", "device") if k in lab})
         if len(out) >= limit:
             break
     if not out and alertname:

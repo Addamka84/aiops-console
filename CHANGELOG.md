@@ -4,6 +4,15 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.11] - 2026-12-16
+
+### Added
+- Recent changes in the incident analysis. Containers recreated shortly before the alert (a Portainer stack update or redeploy changes the container's creation time, which the container logs carry as `container_created_at`) are listed per host and per update in a "Recent changes" section, e.g. "homesrv 13:29 UTC (4 min before the alert): alertmanager, victorialogs, vmalert". The model is told that alerts right after a change are most likely its side effect, and not to rate them above low unless the problem continued. The list is stored with the incident and shown in the incident detail.
+  - Settings `CHANGE_CONTEXT` (on | off) and `CHANGE_WINDOW_MIN` (default 30).
+  - Only containers that write logs are seen; a plain restart (same container) is not a change.
+- Log-pipeline restarts no longer open incidents. For `PIPELINE_QUIET_MIN` minutes (default 5) after a container of the log pipeline (`PIPELINE_CONTAINERS`, default the logstack: victorialogs, vector, vmalert, vmalert-metrics, alertmanager, victoriametrics) was recreated, log-shipping symptoms (journal-upload, rsyslog or vector errors, `Gap*` and `*Silent` alerts) are only logged. Other alerts in the same minutes go through as usual. On 2026-12-14 the logstack update at 13:29 caused a false "Log Aggregation Failure" incident; this case is now suppressed. Metric `aiops_alerts_suppressed_total{reason="pipeline_restart"}`.
+- The alert labels `mountpoint` and `device` are kept (host-metric rules: a full disk or a network interface), and are part of the recurrence key.
+
 ## [2.1.0-alpha.10] - 2026-12-15
 
 ### Fixed

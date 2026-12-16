@@ -63,7 +63,12 @@ CFG: dict[str, Any] = {
     "CORRELATE_WINDOW_MIN": _env_int("CORRELATE_WINDOW_MIN", 10),                # perc: ennyin belul erkezo riasztasok lehetnek rokonok
     # Ismetlodo incidensek (recurrence.py): ugyanaz a riasztas egy meg nyitott incidensre -> fold: csak bejegyzes, nincs uj elemzes
     "RECUR_MODE": os.environ.get("RECUR_MODE", "fold"),                         # off | link | fold
-    "RECUR_WINDOW_D": _env_int("RECUR_WINDOW_D", 7),                             # nap: ennyi napon belul nyilt korabbi incidenshez kotunk
+    "RECUR_WINDOW_D": _env_int("RECUR_WINDOW_D", 7),
+    # Tervezett valtoztatasok (changes.py): ujra letrehozott konteinerek a konteinernaplokbol
+    "CHANGE_CONTEXT": os.environ.get("CHANGE_CONTEXT", "on"),                   # on | off: "Recent changes" szakasz az incidens-elemzesben
+    "CHANGE_WINDOW_MIN": _env_int("CHANGE_WINDOW_MIN", 30),                      # perc: ennyivel a riasztas elotti valtozasok szamitanak
+    "PIPELINE_QUIET_MIN": _env_int("PIPELINE_QUIET_MIN", 5),                     # perc: a naplogyujto lanc ujraletrehozasa utan a tunetei csendben (0 = ki)
+    "PIPELINE_CONTAINERS": os.environ.get("PIPELINE_CONTAINERS", "victorialogs,vector,vmalert,vmalert-metrics,alertmanager,victoriametrics"),                             # nap: ennyi napon belul nyilt korabbi incidenshez kotunk
     # Modell-API: ollama (alap) | openai (OpenAI-kompatibilis: vLLM, NIM, llama.cpp-szerver...). A kulcs CSAK kornyezeti valtozo.
     "LLM_API": os.environ.get("LLM_API", "ollama"),
     "LLM_API_KEY": os.environ.get("LLM_API_KEY", "").strip(),

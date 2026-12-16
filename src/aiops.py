@@ -47,7 +47,7 @@ from notify import notify_test
 from redact import redact
 
 
-__version__ = "2.1.0-alpha.10"
+__version__ = "2.1.0-alpha.11"
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS: queue.Queue = queue.Queue()
@@ -206,6 +206,14 @@ def poll_incidents(state: State, now: dt.datetime, known: Any = None) -> None:
             log(f"alert in a maintenance window ({mw['id']}): logged only, no incident: {key}", key=("maint_alert", key), event="alert.suppressed",
                 reason="maintenance", alert_key=key, window=mw["id"])
             continue
+        pr = pipeline_quiet(r.get("_msg", ""), alert_labels(r.get("alerts", ""), r.get("alertname", "")), t)
+        if pr is not None:                                    # a naplogyujto lanc sajat ujraletrehozasa utan a tovabbitasi tunet: nincs incidens
+            STATUS["pipeline_restart_suppressed"] = STATUS.get("pipeline_restart_suppressed", 0) + 1
+            metrics.ALERTS_SUPPRESSED.inc(reason="pipeline_restart")
+            log(f"log-shipping alert right after the log pipeline was recreated ({pr['host']} {pr['at']}: {', '.join(pr['containers'])}): "
+                f"logged only, no incident: {key}", key=("pipeline_alert", key), event="alert.suppressed", reason="pipeline_restart",
+                alert_key=key, change_at=pr["at"])
+            continue
         firings = note_firing(state, key)                     # minden tuzeles szamit (a 30 perces szuneteltetes alatt is): ebbol latszik a flapping
         last_seen = state["recent_alert_keys"].get(key, 0)   # (nem 'last': az az utolso esemeny ideje, kulon valtozo kell)
         if time.time() - last_seen < 1800:
@@ -331,6 +339,20 @@ def flush_alerts(state: State, now: dt.datetime) -> None:
             done.update(g)
     if done:
         state["alert_items"] = [it for i, it in enumerate(items) if i not in done]
+
+
+def pipeline_quiet(text: str, labels: list[dict[str, Any]] | None, t: dt.datetime) -> dict[str, Any] | None:
+    """A riasztas a naplotovabbitas tunete, es a naplogyujto lanc PIPELINE_QUIET_MIN percen belul ujra letrejott -> a valtozas, kulonben None.
+    Hiba: None (a riasztas feldolgozodik)."""
+    try:
+        import changes
+        if not changes.is_pipeline_symptom(text, labels):
+            return None
+        return changes.pipeline_restart(t)
+    except Exception as e:  # noqa: BLE001 - nem nyelhet el riasztast
+        log(f"pipeline-restart check failed: {type(e).__name__}: {e}", key="pipe_err", event="pipeline.check.failed", level="warning",
+            error=type(e).__name__)
+        return None
 
 
 def in_maintenance(text: str, labels: list[dict[str, Any]] | None) -> Any:

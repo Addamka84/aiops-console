@@ -19,7 +19,7 @@ import vlogs
 
 MODES = ("off", "link", "fold")
 LOOKUP_LIMIT = 1000
-ID_LABELS = ("monitor", "host", "SYSLOG_IDENTIFIER", "appname", "root")
+ID_LABELS = ("monitor", "host", "SYSLOG_IDENTIFIER", "appname", "root", "mountpoint", "device")
 
 
 def item_key(item: dict[str, Any]) -> str:

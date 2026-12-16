@@ -127,7 +127,7 @@ class GroundingTests(Base):
         pool = Pool()
         job = self.job([{"alertname": "ContainerLogFlood", "host": "homesrv3", "appname": "plex"}])
         self.assertEqual(jobs.run_job(job, known(noise=["plex"]), pool), "retry")
-        self.assertEqual((pool.picked, self.queries), (1, []))
+        self.assertEqual((pool.picked, [q for q in self.queries if "container_name:*" not in q]), (1, []))   # a valtozas-lekerdezes (changes.py) nem bizonyitek
         self.assertEqual(self.extra[0][0], "== ALERT that triggered this analysis:")
 
     def test_no_lines_found_says_unknown_cause(self):

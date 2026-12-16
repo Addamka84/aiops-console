@@ -956,7 +956,7 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
                  side_issues=[s for s in side if isinstance(s, dict)] if isinstance(side, list) else [], window=hd.get("window", ""), model=hd.get("model", ""),
                  endpoint=hd.get("endpoint", ""), secs=hd.get("secs"), guard_notes=[x for x in str(hd.get("guard_notes", "")).split(" | ") if x],
                  ungrounded_hosts=int(hd.get("ungrounded_hosts") or 0), dropped_known=int(hd.get("dropped_known") or 0), stats=stats,
-                 events=store.inc_events(inc), host_metrics=host_metrics_of(hd))
+                 events=store.inc_events(inc), host_metrics=host_metrics_of(hd), changes=changes_of(hd))
         return v
 
     @app.get("/api/v1/incidents/{inc}/tree")
@@ -1040,6 +1040,14 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
         if not rows:
             raise HTTPException(404, "unknown digest or incident id")
         return rows[0]
+
+    def changes_of(hd: dict[str, Any]) -> list[dict[str, Any]]:
+        """A tarolt incidensfej "Recent changes" listaja (changes.context): [{host, at, containers}]."""
+        try:
+            ch = json.loads(hd.get("changes") or "[]")
+        except ValueError:
+            return []
+        return [c for c in ch if isinstance(c, dict) and c.get("host")] if isinstance(ch, list) else []
 
     def host_metrics_of(hd: dict[str, Any]) -> dict[str, Any] | None:
         """A tarolt incidensfej gepmetrika-pillanatkepe (vmetrics.context) vagy None."""

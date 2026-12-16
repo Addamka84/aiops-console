@@ -386,6 +386,8 @@ function incDetailEl(d) {
     d.guard_notes.length ? h('div', { class: 'note small' }, 'Guards changed the model output: ' + d.guard_notes.join('; ')) : null,
     S.inc.tree && S.inc.tree.nodes ? [h('h3', {}, 'Incident path'), incTreeEl(S.inc.tree)] : null,
     d.host_metrics ? [h('h3', {}, 'Host metrics'), hostMetricsEl(d.host_metrics)] : null,
+    d.changes && d.changes.length ? [h('h3', {}, 'Recent changes'), h('p', { class: 'muted small' }, 'Containers recreated before the alert (a stack update or redeploy), as the model saw them.'),
+      h('ul', { class: 'small' }, d.changes.map((c) => h('li', {}, fmtTime(c.at) + ' · ' + c.host + ': ' + (c.containers || []).join(', '))))] : null,
     h('h3', {}, 'Timeline'), incTimeline(d),
     actions);
 }
