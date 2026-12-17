@@ -4,6 +4,11 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.14] - 2026-12-17
+
+### Added
+- Shadow grounding check on the model's text. Topology devices named in the summary, an issue's title, likely cause, suggested action or hosts that are not in the actual model input are recorded in the incident head (`ungrounded_text`, shown in `GET /incidents/{id}`), logged (`guard.grounding_text`) and counted (`aiops_guard_interventions_total{guard="grounding_text"}`). Nothing is removed or marked yet: the input already holds the involved devices and their dependencies, so a name outside it is the model's own addition, but how often that is wrong has to be measured on live incidents first. The existing check of the `hosts` field (`ungrounded_hosts`) did not fire on any of the last 155 incidents.
+
 ## [2.1.0-alpha.13] - 2026-12-17
 
 ### Added

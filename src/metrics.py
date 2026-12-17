@@ -271,7 +271,7 @@ LLM_REQUESTS = Counter("aiops_llm_requests_total", "Model calls by model and out
 LLM_DURATION = Histogram("aiops_llm_request_duration_seconds", "Duration of one model call.", ("model",), max_series=10)
 LLM_TOKENS = Counter("aiops_llm_tokens_total", "Tokens reported by the model.", ("model", "direction"),
                      {"direction": ("prompt", "output")}, max_series=20)
-GUARDS = ("known_filter", "grounding", "severity", "digest_level", "stale", "resolved", "burst", "monitor_hosts", "focus")
+GUARDS = ("known_filter", "grounding", "grounding_text", "severity", "digest_level", "stale", "resolved", "burst", "monitor_hosts", "focus")
 GUARD_INTERVENTIONS = Counter("aiops_guard_interventions_total", "Changes the deterministic guards made to the model output.",
                               ("guard",), {"guard": GUARDS})
 SEVERITIES = ("info", "low", "medium", "high", "critical")

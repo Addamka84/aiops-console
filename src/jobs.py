@@ -17,7 +17,7 @@ import llm
 import alertev
 from alertev import alert_evidence, rule_evidence_query, rule_of
 from core import CFG, STATUS, iso, log, utcnow
-from guards import consistent_summary, detector_cap, ground_issues, guard_burst, guard_cause, guard_digest_level, guard_focus, focus_rank, guard_monitor_hosts, guard_resolved, guard_severity, guard_stale, incident_anchors, max_severity, thin_cap, timed_rows, vocabulary
+from guards import consistent_summary, detector_cap, ground_issues, text_ungrounded, guard_burst, guard_cause, guard_digest_level, guard_focus, focus_rank, guard_monitor_hosts, guard_resolved, guard_severity, guard_stale, incident_anchors, max_severity, thin_cap, timed_rows, vocabulary
 from llm import OllamaError, parse_output
 from notify import build_notification, send_notification, should_notify
 from prefilter import cut
@@ -218,12 +218,18 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
         issues = focus_rank(issues, anchors)
         guard_notes += focus_notes
         guard_counts["focus"] = len(focus_notes)
+    ungrounded_text = text_ungrounded(issues, summary_in, user, core.TOPOLOGY)   # megfigyelo: nem modosit
+    guard_counts["grounding_text"] = len(ungrounded_text)
+    if ungrounded_text:
+        log(f"grounding (shadow): the model named {len(ungrounded_text)} device(s) that are not in its input: {', '.join(ungrounded_text)}",
+            key="grounding_text", event="guard.grounding_text", names=ungrounded_text)
     result = {
         "kind": job["kind"], "model": model or CFG["MODEL"], "endpoint": ep["url"], "window": f"{iso(t_from)}..{iso(t_to)}",
         "summary": consistent_summary(summary_in, issues, dropped, [ki["match_output"] for ki in known.issues],
                                       "== Known issues present" in user, changed and job["kind"] != "incident"), "all_clear": out["all_clear"] or not issues, "issues": issues, "dropped_known": len(dropped),
         "secs": secs, "prompt_tokens": resp.get("prompt_eval_count"), "out_tokens": resp.get("eval_count"),
         "input_chars": len(user), "stats": stats, "ungrounded_hosts": ungrounded, "guard_notes": guard_notes,
+        "ungrounded_text": ungrounded_text,
     }
     if guard_notes:
         result["summary"] = f"[guard: {'; '.join(guard_notes)}] {result['summary']}"
@@ -362,6 +368,8 @@ def to_events(result: dict[str, Any]) -> list[dict[str, Any]]:
         "stats": json.dumps(result.get("stats") or {}, ensure_ascii=False, separators=(",", ":")),
     }
     head["ungrounded_hosts"] = str(result.get("ungrounded_hosts", 0))
+    if result.get("ungrounded_text"):
+        head["ungrounded_text"] = ", ".join(result["ungrounded_text"])
     head["guard_notes"] = " | ".join(result.get("guard_notes") or [])
     if result["kind"] == "incident":
         head["alert"] = result.get("alert", "")

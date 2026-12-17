@@ -55,6 +55,19 @@ def ground_issues(issues: Issues, user: str) -> tuple[Issues, int]:
     return out, removed
 
 
+def text_ungrounded(issues: Issues, summary: str, user: str, topo: Any) -> list[str]:
+    """Megfigyelo (shadow) or, 2.1.0-alpha.14: a modell SZOVEGEBEN (osszefoglalo, cim, ok, javaslat, hosts) emlitett topologia-eszkozok,
+    amelyek a tenyleges bemenetben nem szerepelnek (a bemenet topologia-szakasza mar csak az erintett eszkozoket es fuggosegeiket
+    tartalmazza, igy ami ezen kivul esik, az a modell sajat hozzateteleke). Nem modosit semmit: az eredmenyt az incidensfej
+    (ungrounded_text) es a metrika (guard="grounding_text") rogziti, hogy elo forgalmon merjuk, mielott torolne vagy jelolne."""
+    if not topo:
+        return []
+    given = set(topo.match([user], limit=1000))
+    texts = [summary] + [str(i.get(k) or "") for i in issues for k in ("title", "likely_cause", "suggested_action")]
+    texts += [str(h) for i in issues for h in i.get("hosts", [])]
+    return [topo.assets[a].get("name") or a for a in topo.match(texts, limit=50) if a not in given][:12]
+
+
 _UNKNOWN_CAUSE_RX = re.compile(r"^\W*(unknown|undetermined|not determinable|cannot be determined|could not be determined|not shown)\b", re.I)
 
 
