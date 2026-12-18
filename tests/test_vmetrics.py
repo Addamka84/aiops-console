@@ -27,8 +27,9 @@ def series(inst, vals, **extra):
 class FakeVM:
     """Hamis VictoriaMetrics: a lekerdezes kulcsa (vmetrics.QUERIES) szerint ad adatot."""
 
-    def __init__(self, hosts=("homesrv", "homesrv3", "homenas2"), data=None, base=None, fail=False):
+    def __init__(self, hosts=("homesrv", "homesrv3", "homenas2"), data=None, base=None, fail=False, cont=None):
         self.hosts, self.data, self.base, self.fail, self.calls = list(hosts), data or {}, base or {}, fail, []
+        self.cont = cont or {}     # kontener-lekerdezesek (vmetrics.CQUERIES kulcsa) -> [(instance, name, ertek)] vagy kivetel
 
     def key_of(self, q):
         for k, tmpl in vmetrics.QUERIES.items():
@@ -42,6 +43,12 @@ class FakeVM:
         if self.fail:
             raise OSError("connection refused")
         q = params["query"]
+        for k, tmpl in vmetrics.CQUERIES.items():
+            if 'job="cadvisor"' in q and q.startswith(tmpl.split("{{")[0]):
+                c = self.cont.get(k, [])
+                if isinstance(c, Exception):
+                    raise c
+                return [{"metric": {"instance": i, "name": n}, "value": [END, str(v)]} for i, n, v in c]
         if q.startswith("max by(instance)(max_over_time(up"):
             return [{"metric": {"instance": h}, "value": [END, "1"]} for h in self.hosts]
         k = self.key_of(q)
@@ -183,11 +190,38 @@ class Collect(VmBase):
         self.assertEqual(len(rng), len(vmetrics.QUERIES))
         self.assertTrue(all('instance=~"homesrv|homenas2"' in p["query"] for p in rng))
         self.assertTrue(all(p["start"] == END - 1800 and p["end"] == END for p in rng))
-        base = [p["query"] for path, p in vm.calls if path.endswith("/query")]
+        base = [p["query"] for path, p in vm.calls if path.endswith("/query") and 'job="cadvisor"' not in p["query"]]
         self.assertEqual(len(base), len(vmetrics.QUERIES) - 1)          # a boot-idonek nincs elozo napi alapja
         self.assertEqual([q for q in base if q.startswith("max_over_time((up")], ['max_over_time((up{job="node",instance=~"homesrv|homenas2"})[24h] offset 30m)'])
         self.assertTrue(all(q.startswith("avg_over_time((") and q.endswith("[24h:5m] offset 30m)") for q in base if not q.startswith("max_over_time((up")))
 
+
+    def test_container_oom_is_flagged_even_on_a_normal_host(self):
+        vm = FakeVM(data=normal_data(), cont={"oom": [("homesrv", "frigate", 2)], "mem": [("homesrv", "frigate", 3.3e9)]})
+        snap = vmetrics.collect(["homesrv"], T, 60, vm)
+        self.assertEqual(snap["hosts"]["homesrv"]["flags"], ["container OOM-killed in the window: frigate (2x)"])
+        self.assertNotIn("mem", snap["hosts"]["homesrv"]["containers"])     # normal memoria: nincs top-lista (es lekerdezes sem)
+        self.assertFalse(any("container_memory" in p["query"] for _, p in vm.calls))
+        self.assertIn("ABNORMAL", vmetrics.describe(snap)[1])
+
+    def test_top_containers_only_on_memory_or_cpu_pressure(self):
+        d = normal_data()
+        d["mem"] = [series("homesrv", [40] * 50 + [96] * 11)]
+        d["cpu"] = [series("homesrv", [10] * 40 + [95] * 21)]
+        vm = FakeVM(data=d, cont={"mem": [("homesrv", "immich", 8.7e8), ("homesrv", "frigate", 3.3e9)], "mem_base": [("homesrv", "frigate", 1.2e9)],
+                                  "cpu": [("homesrv", "frigate", 1.5)]})
+        fl = vmetrics.collect(["homesrv"], T, 60, vm)["hosts"]["homesrv"]["flags"]
+        self.assertIn("top memory containers (window max): frigate 3.3 GB (24h avg 1.2 GB), immich 870 MB", fl)
+        self.assertIn("top CPU containers (window max): frigate 1.50 cores", fl)
+        q = [p["query"] for _, p in vm.calls if 'job="cadvisor"' in p["query"]]
+        self.assertTrue(all('instance=~"homesrv",name!=""' in x for x in q), q)
+        self.assertTrue(any(x.startswith("topk by(instance)(3, max by(instance,name)(max_over_time(container_memory_working_set_bytes") for x in q))
+
+    def test_container_query_failure_keeps_the_host_lines(self):
+        d = normal_data()
+        d["mem"] = [series("homesrv", [96] * 61)]
+        snap = vmetrics.collect(["homesrv"], T, 60, FakeVM(data=d, cont={"oom": OSError("down")}))
+        self.assertEqual(snap["hosts"]["homesrv"]["flags"], ["memory used max 96%"])
 
     def test_cpu_and_load_fall_back_to_recorded_series(self):
         # HA Pi (Glances): nincs node_cpu_seconds_total, a logstack 'normalize' szabalyai rogzitik a szazalekot es a magszamot

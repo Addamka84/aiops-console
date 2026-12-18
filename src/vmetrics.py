@@ -50,12 +50,20 @@ SWAP_MAX, SWAP_RISE = 50.0, 10.0
 DISK_FULL, DISK_RISE = 90.0, 5.0
 CPU_RISE = 30.0
 NETERR = 0.1
+TOP_CONTAINERS = 3
+# Kontener-metrikak (cAdvisor, 2.1.0-alpha.15): OOM-kill mindig, a legnagyobb fogyasztok csak memoria- / CPU-nyomasnal
+CQUERIES: dict[str, str] = {
+    "oom": 'sum by(instance,name)(increase(container_oom_events_total{{{sel}}}[{m}m])) > 0',
+    "mem": 'topk by(instance)(' + str(TOP_CONTAINERS) + ', max by(instance,name)(max_over_time(container_memory_working_set_bytes{{{sel}}}[{m}m])))',
+    "mem_base": 'max by(instance,name)(avg_over_time(container_memory_working_set_bytes{{{sel}}}[24h] offset {m}m))',
+    "cpu": 'topk by(instance)(' + str(TOP_CONTAINERS) + ', max by(instance,name)(max_over_time(rate(container_cpu_usage_seconds_total{{{sel}}}[5m])[{m}m:1m])))',
+}
 BOOT_JITTER_S = 60      # a boot-ido orajaritas miatt nehany mp-et mozoghat: ennel kisebb valtozas nem ujraindulas
 
 INSTANCE_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 
 PROMPT_EXTRA = """
-A "Host metrics" section shows resource usage measured on the hosts (node_exporter) before the alert, compared with the previous day. Use it to confirm or rule out resource causes (full disk, memory pressure, CPU or I/O saturation, a host that stopped answering). Name a metric as the cause ONLY if its line says ABNORMAL and its timing fits the alert; "normal" means that host's resources are not the cause. A "host rebooted" flag means the host was down and started again at that time (a crash, a power loss or a planned restart; the metrics alone cannot tell which): alerts of that host and of the services depending on it in the same minutes are its consequence. Never invent metric values."""
+A "Host metrics" section shows resource usage measured on the hosts (node_exporter) before the alert, compared with the previous day. Use it to confirm or rule out resource causes (full disk, memory pressure, CPU or I/O saturation, a host that stopped answering). Name a metric as the cause ONLY if its line says ABNORMAL and its timing fits the alert; "normal" means that host's resources are not the cause. A "host rebooted" flag means the host was down and started again at that time (a crash, a power loss or a planned restart; the metrics alone cannot tell which): alerts of that host and of the services depending on it in the same minutes are its consequence. Container lines (cAdvisor) name the containers that used the most memory or CPU on an abnormal host, or that were OOM-killed: a container OOM kill is a cause only for that container's own failures. Never invent metric values."""
 
 
 def enabled() -> bool:
@@ -81,6 +89,54 @@ def _get(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _sel(hosts: list[str]) -> str:
     return f'job="{CFG.get("METRIC_NODE_JOB", "node")}",instance=~"{"|".join(re.escape(h) for h in hosts)}"'
+
+
+def _csel(hosts: list[str]) -> str:
+    return f'job="{CFG.get("METRIC_CONTAINER_JOB", "cadvisor")}",instance=~"{"|".join(re.escape(h) for h in hosts)}",name!=""'
+
+
+def _mb(v: float) -> str:
+    return f"{v / 1e9:.1f} GB" if v >= 1e9 else f"{v / 1e6:.0f} MB"
+
+
+def containers(snap: dict[str, Any], end: int, get: Callable[..., list]) -> None:
+    """A gepek kontener-adatai a pillanatkepbe (m["containers"]) es a jelzesek koze: OOM-kill az ablakban (mindig), a legtobb memoriat /
+    CPU-t hasznalo kontenerek, ha a gepnek memoria-/swap- vagy CPU-jelzese van. cAdvisor nelkuli gepnel (HA Pi, NAS) nincs adat: csendben kimarad."""
+    hosts = list(snap["hosts"])
+    m_min = snap["minutes"]
+
+    def q(key: str, hs: list[str]) -> list[dict[str, Any]]:
+        return get("/api/v1/query", {"query": CQUERIES[key].format(sel=_csel(hs), m=m_min), "time": end}) if hs else []
+
+    def rows(res: list[dict[str, Any]]) -> list[tuple[str, str, float]]:
+        out = []
+        for r in res:
+            mt = r.get("metric", {})
+            v = _f((r.get("value") or [None, None])[1])
+            if mt.get("instance") in snap["hosts"] and mt.get("name") and v is not None:
+                out.append((str(mt["instance"]), str(mt["name"])[:60], v))
+        return out
+
+    for inst, name, v in rows(q("oom", hosts)):
+        snap["hosts"][inst].setdefault("containers", {}).setdefault("oom", []).append({"name": name, "count": int(round(v))})
+    mem_hosts = [h for h in hosts if any(f.startswith(("memory used", "swap used")) for f in snap["hosts"][h].get("flags", []))]
+    cpu_hosts = [h for h in hosts if any(f.startswith(("CPU max", "load ")) for f in snap["hosts"][h].get("flags", []))]
+    base = {(i, n): v for i, n, v in rows(q("mem_base", mem_hosts))}
+    for inst, name, v in sorted(rows(q("mem", mem_hosts)), key=lambda x: -x[2]):
+        b = base.get((inst, name))
+        snap["hosts"][inst].setdefault("containers", {}).setdefault("mem", []).append(
+            {"name": name, "max": round(v), "base": None if b is None else round(b)})
+    for inst, name, v in sorted(rows(q("cpu", cpu_hosts)), key=lambda x: -x[2]):
+        snap["hosts"][inst].setdefault("containers", {}).setdefault("cpu", []).append({"name": name, "max": round(v, 2)})
+    for m in snap["hosts"].values():
+        c = m.get("containers") or {}
+        if c.get("oom"):
+            m["flags"].append("container OOM-killed in the window: " + ", ".join(f"{x['name']} ({x['count']}x)" for x in c["oom"]))
+        if c.get("mem"):
+            m["flags"].append("top memory containers (window max): " + ", ".join(
+                x["name"] + " " + _mb(x["max"]) + ("" if x["base"] is None else f" (24h avg {_mb(x['base'])})") for x in c["mem"]))
+        if c.get("cpu"):
+            m["flags"].append("top CPU containers (window max): " + ", ".join(f"{x['name']} {x['max']:.2f} cores" for x in c["cpu"]))
 
 
 def node_hosts(at: dt.datetime, get: Callable[..., list] | None = None) -> list[str]:
@@ -189,6 +245,10 @@ def collect(hosts: list[str], t_to: dt.datetime, minutes: int, get: Callable[...
             flagged = [d for d in disks if _disk_flag(d)]
             m["disk"] = max(flagged or disks, key=lambda d: d["last"])
         m["flags"] = flags(m)
+    try:
+        containers(snap, end, get)
+    except (OSError, ValueError, KeyError, TypeError) as e:     # a kontener-adat kiegeszites: a hibaja nem viheti el a gepsorokat
+        log(f"container metrics failed: {type(e).__name__}: {e}", key="vm_query", event="vm.query.failed", level="warning", error=type(e).__name__)
     return snap
 
 

@@ -4,6 +4,11 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.15] - 2026-12-18
+
+### Added
+- Container lines in the incident host metrics (cAdvisor via VictoriaMetrics, job `METRIC_CONTAINER_JOB`, default `cadvisor`). A container OOM kill in the window is always flagged, even on an otherwise normal host. When a host has a memory, swap, CPU or load flag, the three containers with the highest window maximum are added (memory with the previous-day average). The lines go into the model input and show in the incident's Host metrics block. Hosts without cAdvisor (e.g. a Home Assistant OS box or a NAS) are left out silently, and a failed container query keeps the host lines.
+
 ## [2.1.0-alpha.14] - 2026-12-17
 
 ### Added
