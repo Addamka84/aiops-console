@@ -64,6 +64,11 @@ CFG: dict[str, Any] = {
     # Ismetlodo incidensek (recurrence.py): ugyanaz a riasztas egy meg nyitott incidensre -> fold: csak bejegyzes, nincs uj elemzes
     "RECUR_MODE": os.environ.get("RECUR_MODE", "fold"),                         # off | link | fold
     "RECUR_WINDOW_D": _env_int("RECUR_WINDOW_D", 7),
+    # Kozos leallas (outage.py): tobb gep egyideju ujraindulasanak kovetkezmenyei egy incidensben
+    "OUTAGE_MODE": os.environ.get("OUTAGE_MODE", "shadow"),                     # off | shadow (csak naplozza, mit vonna ossze) | on
+    "OUTAGE_MIN_HOSTS": _env_int("OUTAGE_MIN_HOSTS", 2),
+    "OUTAGE_SPREAD_MIN": _env_int("OUTAGE_SPREAD_MIN", 5),                       # perc: a boot-idok legnagyobb elterese
+    "OUTAGE_WINDOW_MIN": _env_int("OUTAGE_WINDOW_MIN", 15),                      # perc az utolso boot utan: osszevonas, majd utoellenorzes
     # Tervezett valtoztatasok (changes.py): ujra letrehozott konteinerek a konteinernaplokbol
     "CHANGE_CONTEXT": os.environ.get("CHANGE_CONTEXT", "on"),                   # on | off: "Recent changes" szakasz az incidens-elemzesben
     "CHANGE_WINDOW_MIN": _env_int("CHANGE_WINDOW_MIN", 30),                      # perc: ennyivel a riasztas elotti valtozasok szamitanak

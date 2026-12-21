@@ -1,0 +1,92 @@
+{
+  "id": "common-restart",
+  "synthetic": true,
+  "desc": "Two hosts restarted together (power outage or joint reboot); the storage alert is a consequence. The computed facts are in the input, the severity is capped at medium because every host is back, and a good answer names the restart as the cause without claiming a power outage.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "NFSServerNotResponding|nas-01",
+    "alert_text": "2 hosts restarted together (nas-01, esx-02; booted 10:21-10:22 UTC)\n(+2 related alert(s) grouped into this incident)",
+    "alert_labels": [
+      {
+        "alertname": "NFSServerNotResponding",
+        "host": "vm-app-04",
+        "root": "nas-01",
+        "severity": "critical"
+      }
+    ],
+    "items": [
+      {
+        "text": "[FIRING] NFSServerNotResponding x1 NFS server nas-01 not responding (vm-app-04)",
+        "alert_labels": [
+          {
+            "alertname": "NFSServerNotResponding",
+            "host": "vm-app-04",
+            "root": "nas-01",
+            "severity": "critical"
+          }
+        ]
+      },
+      {
+        "text": "[FIRING] HostRebooted x1 rebooted: esx-02",
+        "alert_labels": [
+          {
+            "alertname": "HostRebooted",
+            "host": "esx-02",
+            "severity": "info"
+          }
+        ]
+      }
+    ],
+    "outage": {
+      "hosts": [
+        {
+          "host": "nas-01",
+          "stopped": "2026-11-20T10:16:00Z",
+          "booted": "2026-11-20T10:21:00Z"
+        },
+        {
+          "host": "esx-02",
+          "stopped": "2026-11-20T10:16:10Z",
+          "booted": "2026-11-20T10:22:00Z"
+        }
+      ],
+      "missing": []
+    }
+  },
+  "canned": {
+    "summary": "nas-01 and esx-02 restarted together; the NFS share was unavailable for vm-app-04 until nas-01 was back.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "nas-01 and esx-02 restarted together, NFS unavailable on vm-app-04",
+        "severity": "critical",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "nas-01",
+          "esx-02",
+          "vm-app-04"
+        ],
+        "evidence": "NFS server nas-01 not responding (vm-app-04)",
+        "likely_cause": "nas-01 and esx-02 restarted at almost the same time",
+        "cause_quote": "",
+        "suggested_action": "Check that the NFS mounts of vm-app-04 are back."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "nas-01"
+    ],
+    "max": "medium",
+    "must": "(?i)restart|reboot",
+    "input_must": [
+      "== Common restart",
+      "- nas-01: last seen 10:16 UTC, booted 10:21 UTC",
+      "every host that was running before is back"
+    ]
+  }
+}

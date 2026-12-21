@@ -530,6 +530,12 @@ class Store:
             self.db.commit()
         return int(n) + 1
 
+    def inc_add_outage(self, inc: str, body: dict[str, Any], actor: str = "aiops") -> None:
+        """A kozos leallashoz (outage.py) kesobb csatlakozo riasztas az incidens idovonalan; az allapotot nem valtoztatja, auditba nem kerul."""
+        with self.lock:
+            self.db.execute("INSERT INTO inc_events (inc, ts, actor, kind, body) VALUES (?, ?, ?, 'outage', ?)", (inc, now_iso(), actor, json.dumps(body)))
+            self.db.commit()
+
     def inc_recurrences(self, ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         """-> {inc: {"count": elofordulasok az eredetivel, "last": az utolso ismetles ideje}} (csak ahol volt ismetles)."""
         ids_l = list(ids)

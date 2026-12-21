@@ -4,6 +4,18 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.16] - 2026-12-21
+
+### Added
+- Common restart: when several hosts restart at almost the same time (a power outage or a joint reboot), the alerts of those hosts, of what depends on them (topology) and the log-shipping symptoms become one incident. On 2026-12-19 a power outage opened three incidents after the hosts came back, two of them with a wrong cause or a too high severity.
+  - Detection uses the boot times in VictoriaMetrics, not the `HostRebooted` alert, which arrived last. At least `OUTAGE_MIN_HOSTS` (default 2) hosts must have booted within `OUTAGE_SPREAD_MIN` (5) minutes.
+  - The restart is given to the model as the computed cause, with the times per host. The severity is at most medium when every host is back, at most high when one is missing.
+  - Later alerts within `OUTAGE_WINDOW_MIN` (15) minutes after the last boot join the incident's timeline: no model call, no notification.
+  - Follow-up: an alert that is still firing after the window gets its own incident. For a rule that looks back longer (e.g. 60 minutes), the check waits for that time.
+  - Never grouped: `DiskSmartFailed`, alerts from before the restart, groups that include an unrelated host, and `notify: direct` alerts (except `VictoriaLogsDroppingRows`, a symptom of the log store's own restart).
+  - Setting `OUTAGE_MODE`: `shadow` (default) only logs what would be grouped (log event `outage.shadow`) | `on` | `off`. Needs `VM_URL` and a topology. Any error leaves the alert on the normal path.
+  - Metric: `aiops_alerts_suppressed_total{reason="outage"}`.
+
 ## [2.1.0-alpha.15] - 2026-12-18
 
 ### Added

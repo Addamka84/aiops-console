@@ -291,6 +291,7 @@ function incTimeline(d) {
     const what = e.kind === 'state' ? 'State ' + b.from + ' → ' + b.to + (b.owner !== undefined ? ' · owner ' + (b.owner || '-') : '')
       : e.kind === 'note' ? 'Note: ' + b.text
         : e.kind === 'recurrence' ? (b.mode === 'link' ? 'Recurred (new linked incident): ' : 'Recurred (same alert, no new analysis): ') + (b.alert || b.alert_key || '')
+        : e.kind === 'outage' ? (b.mode === 'released' ? 'Still firing after the common restart (own incident): ' : 'Joined (common restart, no new analysis): ') + (b.alert || b.alert_key || '')
         : 'Feedback: ' + ['root_cause', 'severity', 'grouping'].map((k) => fbLabel(k, b[k])).join(', ') + (b.comment ? ' · ' + b.comment : '');
     ev.push({ ts: e.ts, who: e.actor, what });
   }

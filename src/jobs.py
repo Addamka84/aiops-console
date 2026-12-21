@@ -11,6 +11,7 @@ import core
 import metrics
 import vlogs
 import changes
+import outage
 import vmetrics
 import prefilter
 import llm
@@ -150,6 +151,9 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
                 or any(rule_of(lab) and rule_evidence_query(cast(dict[str, Any], rule_of(lab)), lab)[0] for it in (job.get("items") or [job])
                        for lab in it.get("alert_labels") or []):
             extra.append("== The log lines behind the alert could NOT be retrieved: the cause is unknown.")
+        if job.get("outage"):
+            system += outage.PROMPT_EXTRA
+            extra.extend(outage.describe(job["outage"]))
         host_metrics = vmetrics.context(job, evidence, t_to)
         if host_metrics:
             system += vmetrics.PROMPT_EXTRA
@@ -218,6 +222,10 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
         issues = focus_rank(issues, anchors)
         guard_notes += focus_notes
         guard_counts["focus"] = len(focus_notes)
+        if job.get("outage"):
+            issues, cap_notes = outage.cap_severity(issues, job["outage"])
+            guard_notes += cap_notes
+            guard_counts["outage"] = len(cap_notes)
     ungrounded_text = text_ungrounded(issues, summary_in, user, core.TOPOLOGY)   # megfigyelo: nem modosit
     guard_counts["grounding_text"] = len(ungrounded_text)
     if ungrounded_text:
@@ -233,6 +241,9 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
     }
     if guard_notes:
         result["summary"] = f"[guard: {'; '.join(guard_notes)}] {result['summary']}"
+    if job.get("outage"):
+        result["outage"] = job["outage"]
+        result["summary"] = f"{outage.headline(job['outage'])}. {result['summary']}"
     if not replay:
         for g, cnt in guard_counts.items():
             if cnt:
@@ -271,6 +282,7 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
         # Ellenorzopont (P2/9): az eredmeny mar a tarban van. Ha innen a folyamat leall, ujrainduleskor csak az ertesites fut le
         # (nincs ujabb modellhivas, nincs dupla incidens); az ertesites legfeljebb megismetlodik (legalabb egyszer kezbesites).
         job["stage"] = "written"
+        job["result_id"] = events[0]["id"]      # az outage.py ehhez az incidenshez koti a kesobbi riasztasokat
         job["notification"] = build_notification(result) if should_notify(result) else None
         if CHECKPOINT is not None:
             CHECKPOINT()
@@ -292,6 +304,8 @@ def job_meta(job: dict[str, Any]) -> str:
     items = [{"text": redact(str(it.get("text", "")))[:300], "alert_labels": it.get("alert_labels") or [], "detector": it.get("detector")}
              for it in (job.get("items") or [job])][:12]
     meta = {"key": job.get("key", ""), "items": items, "correlation": job.get("correlation")}
+    if job.get("outage"):
+        meta["outage"] = job["outage"]
     for strip in (None, "detector", "alert_labels"):
         if strip:
             meta["items"] = [dict(it, **{strip: None if strip == "detector" else []}) for it in meta["items"]]
@@ -352,6 +366,8 @@ def job_from_head(head: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
                alert_labels=[lab for it in items for lab in it["alert_labels"]][:4], items=items, correlation=corr)
     if len(items) == 1 and items[0]["detector"]:
         job["detector"] = items[0]["detector"]
+    if isinstance(meta, dict) and isinstance(meta.get("outage"), dict):
+        job["outage"] = meta["outage"]
     return job, notes
 
 
@@ -390,6 +406,8 @@ def to_events(result: dict[str, Any]) -> list[dict[str, Any]]:
             head["host_metrics"] = json.dumps(result["host_metrics"], ensure_ascii=False, separators=(",", ":"))
         if result.get("changes"):
             head["changes"] = json.dumps(result["changes"], ensure_ascii=False, separators=(",", ":"))
+        if result.get("outage"):
+            head["outage"] = json.dumps(result["outage"], ensure_ascii=False, separators=(",", ":"))
         if result.get("correlation"):
             c = result["correlation"]
             head["correlated_alerts"] = str(result.get("correlated_alerts", 1))
