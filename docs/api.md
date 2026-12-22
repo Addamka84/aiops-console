@@ -25,7 +25,7 @@ it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot
 | `PUT /config/{key}` (admin) | `{"content": {...}, "comment": "..."}`: validate, store a new revision, apply immediately |
 | `GET /config/{key}/revisions[/{id}]` (read), `POST /config/{key}/rollback/{id}` (admin) | history and rollback |
 | `POST /config/{key}/diff`, `GET /config/{key}/revisions/{id}/diff` (read) | diff previews |
-| `POST /test/known` (read) | dry run of `{"patch": {...}}` or `{"content": {...}}` against the last `hours` of logs |
+| `POST /test/known` (read) | dry run of `{"patch": {...}}` or `{"content": {...}}` against the last `hours` (1-168) of logs. Longer windows are read in pieces of at most 24 h, one after the other, and only one window is read at a time, so that alert rules keep getting their turn in the log store |
 | `POST /proposals` (read) | propose a change: `{"key":"known","comment":"...","patch":{"add_noise":["regex"]}}` |
 | `GET /proposals[/{id}]` (read), `POST /proposals/{id}/approve?force=` / `reject` (admin) | review (with diff). A proposal made on an older revision of the document is **merged** onto the current one when approved (`merge`: `clean`, the diff shows the merged result); real conflicts (`merge`: `conflict`, `conflicts` lists the paths) need `force` (the proposal then overwrites) |
 | `GET /stats/volume?hours=24&by=pipeline` (read) | log message counts per time bucket for a stacked chart; `hours` 6/24/72/168, `by` `pipeline`/`host` (60 s cache) |
@@ -66,7 +66,7 @@ it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot
 `add_noise`, `remove_noise`, `add_known_issues`, `remove_known_issue_ids`, `set_context`,
 `add_snoozes` (`regex` + exactly one of `hours` / `until`, optional `note`), `remove_snooze_ids`, `prune_expired_snoozes`.
 
-Settings are validated (types, ranges); `GET /config/settings` lists them. Not editable over the API: `VL_URL`, `VMALERT_URL`, `RULES_DIR`, `HA_WEBHOOK_URL`, tokens.
+Settings are validated (types, ranges); `GET /config/settings` lists them. Not editable over the API: `VL_URL`, `VMALERT_URL`, `RULES_DIR`, `HA_WEBHOOK_URL`, `PUSHOVER_*`, tokens. `GET /status` lists the configured notification channels in `notify_channels` (names only).
 
 ## Example
 ```bash

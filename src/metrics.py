@@ -284,7 +284,7 @@ ALERTS_SUPPRESSED = Counter("aiops_alerts_suppressed_total", "Firing alerts that
 INCIDENTS = Counter("aiops_incidents_total", "Incident jobs created (correlated = more than one alert in the job).",
                     ("correlated",), {"correlated": ("true", "false")})
 NOTIFY_KINDS = ("digest", "incident", "test")
-NOTIFICATIONS = Counter("aiops_notifications_total", "Notifications to the Home Assistant webhook.", ("kind", "outcome"),
+NOTIFICATIONS = Counter("aiops_notifications_total", "Notifications to the phone (Pushover, or Home Assistant as the fallback).", ("kind", "outcome"),
                         {"kind": NOTIFY_KINDS, "outcome": ("ok", "error")})
 VL_REQUESTS = Counter("aiops_vl_requests_total", "VictoriaLogs requests.", ("op", "outcome"),
                       {"op": ("query", "insert"), "outcome": ("ok", "error")})

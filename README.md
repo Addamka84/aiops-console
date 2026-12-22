@@ -3,7 +3,7 @@
 A small service that turns logs and alerts into a **daily digest** and **incident triage** with a **local LLM**, and keeps the
 deterministic parts (noise suppression, correlation, guards) in plain code. Built for a home lab, measured for larger volumes:
 [VictoriaLogs](https://docs.victoriametrics.com/victorialogs/) for logs, vmalert + Alertmanager for alerts, Ollama (or any
-OpenAI-compatible server) for the model, a Home Assistant webhook for notifications.
+OpenAI-compatible server) for the model, Pushover or a Home Assistant webhook for notifications.
 
 ```
 VictoriaLogs ──► pre-filter (noise / known issues) ──► LLM (JSON schema) ──► guards ──► VictoriaLogs (pipeline:ai)
@@ -63,7 +63,8 @@ See [`docker-compose.example.yml`](docker-compose.example.yml) (image `ghcr.io/a
 | `OLLAMA_URLS`, `MODEL` | model endpoints (comma-separated, failover) and model name (required). `LLM_API=openai` for an OpenAI-compatible server (vLLM, NIM, llama.cpp), key in `LLM_API_KEY` |
 | `CONSOLE_ADMIN_TOKEN` | full access (required; at least 32 random characters) |
 | `CONSOLE_READ_TOKEN`, `CONSOLE_OPERATOR_TOKEN`, `CONSOLE_METRICS_TOKEN` | optional: read + proposals, day-to-day operations, `/metrics` only |
-| `HA_WEBHOOK_URL` | optional Home Assistant webhook for notifications |
+| `PUSHOVER_USER_KEY`, `PUSHOVER_TOKEN` | optional Pushover keys for notifications (both are needed); no message bypasses the quiet hours |
+| `HA_WEBHOOK_URL` | optional Home Assistant webhook for notifications; the fallback when Pushover is set and fails |
 | `SSO_*` | optional single sign-on behind an authenticating proxy, see below |
 
 ### Single sign-on (optional)

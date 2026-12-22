@@ -43,7 +43,10 @@ CFG: dict[str, Any] = {
     "KNOWN_FILE": os.environ.get("KNOWN_FILE", "/app/known.json"),
     "STATUS_PORT": _env_int("STATUS_PORT", 8095),
     "VL_TIMEOUT": _env_int("VL_TIMEOUT", 30),
-    # Ertesites a Home Assistant webhookjan at (a HA automatizalas tovabbitja a telefonra). Ures URL = ki van kapcsolva.
+    # Ertesites: Pushover (mindket kulcs kell), hiba eseten vagy kulcs nelkul a Home Assistant webhookja. Mind ures = ki van kapcsolva.
+    "PUSHOVER_USER_KEY": os.environ.get("PUSHOVER_USER_KEY", "").strip(),
+    "PUSHOVER_TOKEN": os.environ.get("PUSHOVER_TOKEN", "").strip(),
+    "PUSHOVER_API_URL": os.environ.get("PUSHOVER_API_URL", "https://api.pushover.net/1/messages.json").strip(),
     "HA_WEBHOOK_URL": os.environ.get("HA_WEBHOOK_URL", "").strip(),
     "NOTIFY_MIN_SEVERITY": os.environ.get("NOTIFY_MIN_SEVERITY", "medium"),  # incidensekre: ettol a sulyossagtol kuld
     "NOTIFY_DIGEST": os.environ.get("NOTIFY_DIGEST", "always"),               # always | issues | off

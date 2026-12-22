@@ -1,7 +1,7 @@
 """Szerkesztheto beallitasok: specifikacio, ellenorzes, ervenyesites.
 
 A kornyezeti valtozok (core.ENV_CFG) az alapertekek; a konzolbol mentett felulirasok ezekre rakodnak ra.
-Nem szerkesztheto az API-n at: VL_URL, VMALERT_URL, RULES_DIR (infrastruktura), HA_WEBHOOK_URL (titok; csak kornyezeti valtozo),
+Nem szerkesztheto az API-n at: VL_URL, VMALERT_URL, RULES_DIR (infrastruktura), HA_WEBHOOK_URL es PUSHOVER_* (titok; csak kornyezeti valtozo),
 STATE_FILE, KNOWN_FILE, STATUS_PORT, LOOP_S, VL_TIMEOUT.
 """
 import re

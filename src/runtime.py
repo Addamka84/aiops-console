@@ -171,6 +171,9 @@ def apply_known_patch(doc: dict[str, Any], patch: Any) -> dict[str, Any]:
     return d
 
 
+RAW_WAIT_S = 60.0   # ennyit var egy szabalyproba egy masik, epp futo proba lekerdezesere (utana hiba)
+
+
 class Runtime:
     def __init__(self, store: Any) -> None:
         self.store = store
@@ -182,6 +185,7 @@ class Runtime:
         self._ing_rev = -1
         self._maint_rev = -1
         self._rules_rev = -1
+        self._raw_lock = threading.Lock()   # egyszerre egy nagy lekerdezes: a log-tar tobbi helye a riasztasi szabalyoke
         self._raw: dict[Any, tuple[float, Any]] = {}  # hours -> (monotonic, raw)  (a regex-teszt gyorsitotara)
 
     # ---- inditas
@@ -269,10 +273,15 @@ class Runtime:
 
     # ---- regex-teszt: a nyers sorok gyorsitotarazva (a VictoriaLogs-lekerdezes lassabb, mint a regexek)
     def raw_rows(self, hours: float) -> Any:
-        hit = self._raw.get(hours)
-        if hit and time.monotonic() - hit[0] < 120:
-            return hit[1]
-        now = core.utcnow()
-        raw = prefilter.collect(now - aiops.dt.timedelta(hours=hours), now)
-        self._raw[hours] = (time.monotonic(), raw)
-        return raw
+        if not self._raw_lock.acquire(timeout=RAW_WAIT_S):
+            raise TimeoutError("another log window query is still running")
+        try:
+            hit = self._raw.get(hours)
+            if hit and time.monotonic() - hit[0] < 120:
+                return hit[1]
+            now = core.utcnow()
+            raw = prefilter.collect_days(now - aiops.dt.timedelta(hours=hours), now)
+            self._raw[hours] = (time.monotonic(), raw)
+            return raw
+        finally:
+            self._raw_lock.release()

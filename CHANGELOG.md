@@ -4,6 +4,17 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.17] - 2026-12-22
+
+### Added
+- Pushover notifications. With `PUSHOVER_USER_KEY` and `PUSHOVER_TOKEN` set, the daily digest and the incidents go to Pushover first; the Home Assistant webhook is the fallback when Pushover fails. Without the keys nothing changes.
+  - No message uses a priority that bypasses the quiet hours or repeats until it is acknowledged. Incidents of severity low and info arrive without a sound.
+  - A 4xx answer is not repeated (Pushover may block the address); after another error the second attempt waits 5 seconds. A slow answer can therefore lead to a duplicate message.
+  - The Status page and `GET /status` (`notify_channels`, `last_notify.channel`) name the channels, never the keys. A fallback is logged as `notify.fallback`.
+
+### Fixed
+- A long dry run of a noise rule or known issue (`/test/known`, `/explain`) no longer holds a VictoriaLogs query slot for half a minute. The window is read in pieces of at most 24 hours, and parallel dry runs wait for each other (an error after 60 seconds). Before, a 7-day dry run made an alert rule fail with 503.
+
 ## [2.1.0-alpha.16] - 2026-12-21
 
 ### Added

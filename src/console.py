@@ -38,6 +38,7 @@ import lifecycle
 import maintenance
 import metrics
 import noisemodel
+import notify
 import novelty
 import rules
 import rulesync
@@ -372,7 +373,8 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
         s["config"] = {"known_rev": store.revision_id("known"), "settings_rev": store.revision_id("settings"),
                        "topology_rev": store.revision_id("topology"), "rules_rev": store.revision_id("rules")}
         s["settings"] = settings.effective((store.current("settings") or {"content": {}})["content"])
-        s["notify_configured"] = bool(core.CFG["HA_WEBHOOK_URL"])
+        s["notify_channels"] = notify.channels()
+        s["notify_configured"] = bool(s["notify_channels"])
         s["rules_sync"] = rulesync.status()
         s["db"] = {"schema_version": store.schema_version, "warning": store.schema_warning, "audit_copy_queue": len(aiops.AUDIT_OUT)}
         s["next_digest_utc"] = next_digest()
@@ -1282,8 +1284,8 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
 
     @app.post("/api/v1/jobs/notify-test")
     def job_notify_test(who: Actor = Depends(admin)):
-        if not core.CFG["HA_WEBHOOK_URL"]:
-            raise HTTPException(409, "HA_WEBHOOK_URL is not set")
+        if not notify.channels():
+            raise HTTPException(409, notify.NOT_CONFIGURED)
         aiops.COMMANDS.put({"cmd": "notify-test"})
         aiops.WAKE.set()
         store.audit(who.name, "job.notify-test", "")

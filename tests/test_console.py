@@ -31,7 +31,7 @@ with open(os.environ["KNOWN_FILE"], encoding="utf-8") as _f:
 
 def reset_cfg():
     settings.apply({})
-    core.CFG["HA_WEBHOOK_URL"] = ""
+    core.CFG.update(HA_WEBHOOK_URL="", PUSHOVER_USER_KEY="", PUSHOVER_TOKEN="")
     while not aiops.COMMANDS.empty():
         aiops.COMMANDS.get_nowait()
 
@@ -659,6 +659,17 @@ class ApiTests(IsolatedTestCase):
             self.assertIn(k, s)
         self.assertFalse(s["notify_configured"])
         self.assertNotIn("HA_WEBHOOK_URL", json.dumps(s))  # a webhook-cim (titok) nem szivarog
+
+    def test_pushover_only_status_and_test_button(self):
+        """A konzol csak a csatornak nevet mutatja, a kulcsokat soha; a kulcs az API-n nem szerkesztheto."""
+        core.CFG.update(PUSHOVER_USER_KEY="u-secret-user-key", PUSHOVER_TOKEN="a-secret-app-token")
+        r = self.c.get("/api/v1/status", headers=self.R)
+        self.assertEqual((r.json()["notify_configured"], r.json()["notify_channels"]), (True, ["pushover"]))
+        for secret in ("u-secret-user-key", "a-secret-app-token", "PUSHOVER_TOKEN"):
+            self.assertNotIn(secret, r.text)
+        self.assertEqual(self.c.post("/api/v1/jobs/notify-test", headers=self.A).status_code, 200)
+        self.assertNotIn("PUSHOVER", self.c.get("/api/v1/config/settings", headers=self.R).text)
+        self.assertEqual(self.c.put("/api/v1/config/settings", json={"content": {"PUSHOVER_TOKEN": "x"}}, headers=self.A).status_code, 422)
 
 
 class CommandTests(IsolatedTestCase):

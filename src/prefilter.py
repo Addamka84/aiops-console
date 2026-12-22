@@ -59,6 +59,9 @@ def docker_section(rows: Iterable[Row], max_containers: int = 8, patterns: int =
     return out
 
 
+EVENTS_LIMIT = 12
+
+
 def collect(t_from: dt.datetime, t_to: dt.datetime) -> Raw:
     """A modell bemenetehez szukseges nyers sorok egy idoablakra (VictoriaLogs-lekerdezesek)."""
     w = f"_time:[{iso(t_from)}, {iso(t_to)}]"
@@ -68,11 +71,53 @@ def collect(t_from: dt.datetime, t_to: dt.datetime) -> Raw:
         # a LEGFRISSEBB esemenyek (a 24 oras ablakban a legregebbiek nem mutatjak a jelenlegi allapotot); a megjelenites idorendben.
         # A riasztas sulyossaga / notify cimkeje: az informacios riasztas (notify: none, severity: info) nem hiba (2026-11-25: a HA
         # szabalyos ujrainditasa 'Repeated crashes, high' lett).
-        "c": sorted(vlogs.vl_query(f'{w} appname:in(kuma,alert) | sort by (_time desc) | fields _time, appname, _msg, "commonLabels.severity", "commonLabels.notify" | limit 12'),
+        "c": sorted(vlogs.vl_query(f'{w} appname:in(kuma,alert) | sort by (_time desc) | fields _time, appname, _msg, "commonLabels.severity", "commonLabels.notify" | limit {EVENTS_LIMIT}'),
                     key=lambda x: str(x.get("_time", ""))),
         "e": vlogs.vl_query(f'{w} SYSLOG_IDENTIFIER:kernel "Linux version" | stats by (_HOSTNAME) count() as hits'),
         "d": vlogs.vl_query(f'{w} pipeline:docker _msg:~"{DOCKER_ERR_RX}" | collapse_nums | stats by (host, appname, _msg) count() as hits, min(_time) as first, max(_time) as last | sort by (hits desc) | limit 200'),
     }
+
+
+COLLECT_SPAN = dt.timedelta(hours=24)   # egy lekerdezes legfeljebb ennyi idot olvas (a VictoriaLogs egyszerre keves lekerdezest futtat)
+
+
+def collect_days(t_from: dt.datetime, t_to: dt.datetime) -> Raw:
+    """collect() hosszabb ablakra: legfeljebb napi darabokban, egymas utan, osszevonva. Egyetlen 7 napos lekerdezes fel percig foglalna
+    a log-tarat, es kozben a riasztasi szabalyok kiertekelese 503-at kapna. Naponta a leggyakoribb mintak jonnek at, ezert egy olyan
+    minta szama, amely valamelyik napon nem fert be koztuk, kisebb lehet a valodinal."""
+    parts: list[Raw] = []
+    a = t_from
+    while t_to - a > COLLECT_SPAN:
+        parts.append(collect(a, a + COLLECT_SPAN - dt.timedelta(seconds=1)))   # a [tol, ig] mindket vege beleszamit
+        a += COLLECT_SPAN
+    parts.append(collect(a, t_to))
+    if len(parts) == 1:
+        return parts[0]
+    out: Raw = {}
+    for sec in parts[0]:
+        rows = [x for p in parts for x in p.get(sec, [])]
+        if sec == "c":
+            out[sec] = sorted(rows, key=lambda x: str(x.get("_time", "")))[-EVENTS_LIMIT:]
+        else:
+            out[sec] = _sum_rows(rows)[:COLLECT_LIMITS.get(sec)]
+    return out
+
+
+def _sum_rows(rows: list[Row]) -> list[Row]:
+    """Az azonos mintak osszevonasa: hits osszeg, legkorabbi first, legkesobbi last; a leggyakoribb elol."""
+    merged: dict[tuple, Row] = {}
+    for x in rows:
+        key = tuple(sorted((k, str(v)) for k, v in x.items() if k not in ("hits", "first", "last")))
+        m = merged.get(key)
+        if m is None:
+            merged[key] = dict(x)
+            continue
+        m["hits"] = str(int(m.get("hits") or 0) + int(x.get("hits") or 0))
+        for k, pick in (("first", min), ("last", max)):
+            seen = [str(v) for v in (m.get(k), x.get(k)) if v]
+            if seen:
+                m[k] = pick(seen)
+    return sorted(merged.values(), key=lambda x: -int(x.get("hits") or 0))
 
 
 def parse_ts(s: Any) -> dt.datetime | None:

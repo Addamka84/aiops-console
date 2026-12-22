@@ -5,11 +5,13 @@
 #   CONSOLE_OPERATOR_TOKEN - optional: day-to-day operations (incidents, maintenance windows, replays, findings), no config writes
 #   CONSOLE_METRICS_TOKEN - optional: opens only GET /metrics (for a Prometheus / VictoriaMetrics scraper)
 #   SSO_*                - optional single sign-on behind an authenticating proxy (see the README)
-#   HA_WEBHOOK_URL       - optional Home Assistant webhook for notifications
+#   PUSHOVER_USER_KEY    - optional Pushover user key (with PUSHOVER_TOKEN)
+#   PUSHOVER_TOKEN       - optional Pushover application token
+#   HA_WEBHOOK_URL       - optional Home Assistant webhook; the fallback when Pushover is set
 
 services:
   aiops:
-    image: ghcr.io/OWNER/aiops-console:v2.1.0-alpha.16
+    image: ghcr.io/OWNER/aiops-console:v2.1.0-alpha.17
     container_name: aiops
     restart: unless-stopped
     environment:
@@ -19,6 +21,8 @@ services:
       VM_URL: ${VM_URL:-}
       OLLAMA_URLS: http://ollama-host:11434
       MODEL: qwen3.5:9b
+      PUSHOVER_USER_KEY: ${PUSHOVER_USER_KEY:-}
+      PUSHOVER_TOKEN: ${PUSHOVER_TOKEN:-}
       HA_WEBHOOK_URL: ${HA_WEBHOOK_URL:-}
       CONSOLE_ADMIN_TOKEN: ${CONSOLE_ADMIN_TOKEN:?set CONSOLE_ADMIN_TOKEN}
       CONSOLE_READ_TOKEN: ${CONSOLE_READ_TOKEN:-}
