@@ -4,6 +4,14 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.18] - 2026-12-23
+
+### Changed
+- Pushover messages have a layout. The title shows a colour mark, the severity and the name of the issue (`🔴 HIGH · ...`, `(+2)` when there are more), so the lock screen already says what is wrong. The text has a bold host line, the summary, one line per issue, and the unrelated findings as a list at the end.
+  - The guards' notes (`[guard: ...]`) are no longer in the Pushover message; the console still shows them.
+  - Text that comes from the model or the logs is escaped, so it cannot add links or formatting. Long text is cut to the API limit without breaking a tag.
+  - The Home Assistant webhook gets the same plain text and fields as before.
+
 ## [2.1.0-alpha.17] - 2026-12-22
 
 ### Added

@@ -48,7 +48,7 @@ from notify import notify_test
 from redact import redact
 
 
-__version__ = "2.1.0-alpha.17"
+__version__ = "2.1.0-alpha.18"
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS: queue.Queue = queue.Queue()

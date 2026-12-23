@@ -1,5 +1,6 @@
 """Ertesites (P1/7, az aiops.py szetbontasa): mikor kell szolni (should_notify), az uzenet (build_notification), a kuldes
 Pushoveren, tartalekkent a Home Assistant webhookon at (send_notification), es a teszt-ertesites (notify_test)."""
+import html
 import json
 import urllib.error
 import urllib.parse
@@ -13,6 +14,8 @@ from guards import max_severity
 
 PUSHOVER_MAX_TITLE, PUSHOVER_MAX_MESSAGE = 250, 1024   # karakter, a Pushover API korlatai
 CHANNEL_NAMES = {"pushover": "Pushover", "home_assistant": "Home Assistant"}
+MARKS = {"critical": "🔴", "high": "🔴", "medium": "🟠", "low": "🔵", "info": "🔵"}
+MIN_SUMMARY = 280                                      # ennyi hely az osszefoglalonak akkor is marad, ha hosszu a felsorolas
 NOT_CONFIGURED = "no notification channel is set (PUSHOVER_USER_KEY and PUSHOVER_TOKEN, or HA_WEBHOOK_URL)"
 
 
@@ -44,7 +47,65 @@ def build_notification(result: dict[str, Any]) -> dict[str, Any]:
         lines.append(f"... +{len(issues) - 4} more")
     message = "\n".join(l for l in lines if l)
     return {"kind": kind, "severity": sev, "title": title, "message": message[:700],
-            "issue_count": len(issues), "all_clear": bool(result.get("all_clear")), "model": result.get("model")}
+            "issue_count": len(issues), "all_clear": bool(result.get("all_clear")), "model": result.get("model"),
+            "pushover": _pushover_text(result, issues)}
+
+
+def _esc(text: Any, limit: int) -> str:
+    """Egysoros, HTML-biztos szoveg, legfeljebb limit karakter (az entitasokkal egyutt); a vagas nem tor kette entitast."""
+    raw = " ".join(str(text or "").split())
+    if len(html.escape(raw)) <= limit:
+        return html.escape(raw)
+    out, used = [], 1                                  # 1: a zaro harom pont
+    for ch in raw:
+        e = html.escape(ch)
+        if used + len(e) > limit:
+            break
+        out.append(e)
+        used += len(e)
+    return "".join(out).rstrip() + "…"
+
+
+def _bullets(header: str, issues: list[dict[str, Any]], most: int, width: int, colour: bool) -> str:
+    """Felkover fejlec es ugyenkent egy sor; a most feletti ugyekbol csak a darabszam latszik."""
+    if not issues:
+        return ""
+    lines = [f"<b>{header}</b>"]
+    for i in issues[:most]:
+        named = str(i.get("title") or "").lower()      # amit a cim mar megnevez, azt nem ismeteljuk
+        hosts = _esc(", ".join([str(h) for h in i.get("hosts") or [] if str(h).lower() not in named][:3]), width // 3)
+        lines.append(f"{MARKS.get(str(i.get('severity')), '•') if colour else '•'} {_esc(i.get('title'), width)}" + (f" ({hosts})" if hosts else ""))
+    if len(issues) > most:
+        lines.append(f"… +{len(issues) - most} more")
+    return "\n".join(lines)
+
+
+def _pushover_text(result: dict[str, Any], issues: list[dict[str, Any]]) -> dict[str, str]:
+    """Tagolt uzenet a telefonra (2026-12-23, a felhasznalo kerese): a cimben szin, sulyossag es a hiba neve; a szovegben gep, osszefoglalo,
+    felsorolas. Az orok megjegyzese ([guard: ...]) kimarad, a konzolon olvashato. issues: sulyossag szerint csokkeno sorrendben."""
+    sev, kind = max_severity(issues), result["kind"]
+    notes = "; ".join(result.get("guard_notes") or [])
+    summary = str(result.get("summary") or "").replace(f"[guard: {notes}] ", "", 1)
+    single = kind == "incident" and len(issues) == 1
+    if not issues:
+        title = f"🟢 AIOps {kind}: all clear"
+    elif kind == "incident":
+        name = " ".join(str(issues[0]["title"]).split())
+        title = f"{MARKS[sev]} {sev.upper()} · {name}" + (f" (+{len(issues) - 1})" if len(issues) > 1 else "")
+    else:
+        title = f"{MARKS[sev]} AIOps {kind}: {sev}"
+    head = body = tail = ""
+    for width in (120, 90, 60):                        # hosszu felsorolasnal rovidebb sorok, hogy az osszefoglalonak maradjon hely
+        hosts = _esc(", ".join([str(h) for h in issues[0].get("hosts") or []][:3]), width) if single else ""
+        head = f"<b>Host:</b> {hosts}\n\n" if hosts else ""
+        blocks = ["" if single else _bullets("Issues:", issues, 4, width, True),
+                  _bullets("Also seen, left to the daily digest:", result.get("side_issues") or [], 3, width, False)]
+        tail = "".join(f"\n\n{b}" for b in blocks if b)
+        room = PUSHOVER_MAX_MESSAGE - len(head) - len(tail)
+        body = _esc(summary, room)
+        if room >= MIN_SUMMARY or not body.endswith("…"):
+            break
+    return {"title": title, "message": (head + body + tail).strip()}
 
 
 def channels() -> list[str]:
@@ -59,16 +120,20 @@ def channels() -> list[str]:
 
 def _pushover_request(payload: dict[str, Any]) -> urllib.request.Request:
     """Pushover-uzenet. Az 1-es es 2-es szint (csendes orak attorese, ismetles) szandekosan nincs: semmi nem ebreszthet (docs/pushover-terv.md)."""
-    title = str(payload.get("title") or "AIOps")[:PUSHOVER_MAX_TITLE]
+    rich = payload.get("pushover") or {}               # tagolt valtozat; a regi, tarolt munkakban meg nincs
+    title = str(rich.get("title") or payload.get("title") or "AIOps")[:PUSHOVER_MAX_TITLE]
     quiet = payload.get("kind") == "incident" and payload.get("severity") in ("info", "low")
     form = {"token": CFG["PUSHOVER_TOKEN"], "user": CFG["PUSHOVER_USER_KEY"], "title": title,
             "message": str(payload.get("message") or title)[:PUSHOVER_MAX_MESSAGE], "priority": "-1" if quiet else "0"}
+    if rich.get("message"):
+        form.update(message=rich["message"], html="1")   # mar a korlaton belul van; itt vagni nem szabad, a cimke torne
     return urllib.request.Request(CFG["PUSHOVER_API_URL"], data=urllib.parse.urlencode(form).encode("ascii"),
                                   headers={"Content-Type": "application/x-www-form-urlencoded"})
 
 
 def _ha_request(payload: dict[str, Any]) -> urllib.request.Request:
-    return urllib.request.Request(CFG["HA_WEBHOOK_URL"], data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+    plain = {k: v for k, v in payload.items() if k != "pushover"}
+    return urllib.request.Request(CFG["HA_WEBHOOK_URL"], data=json.dumps(plain, ensure_ascii=False).encode("utf-8"),
                                   headers={"Content-Type": "application/json"})
 
 
