@@ -1,20 +1,24 @@
 """Ertesites (P1/7, az aiops.py szetbontasa): mikor kell szolni (should_notify), az uzenet (build_notification), a kuldes
 Pushoveren, tartalekkent a Home Assistant webhookon at (send_notification), es a teszt-ertesites (notify_test)."""
+import datetime as dt
 import html
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
+import zoneinfo
 from typing import Any
 
 import lifecycle
 import metrics
 from core import CFG, SEVERITIES, STATUS, iso, log, utcnow
-from guards import max_severity
+from guards import LIST_SUMMARY_RX, max_severity
+from prefilter import parse_ts
 
 PUSHOVER_MAX_TITLE, PUSHOVER_MAX_MESSAGE = 250, 1024   # karakter, a Pushover API korlatai
 CHANNEL_NAMES = {"pushover": "Pushover", "home_assistant": "Home Assistant"}
 MARKS = {"critical": "🔴", "high": "🔴", "medium": "🟠", "low": "🔵", "info": "🔵"}
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 MIN_SUMMARY = 280                                      # ennyi hely az osszefoglalonak akkor is marad, ha hosszu a felsorolas
 NOT_CONFIGURED = "no notification channel is set (PUSHOVER_USER_KEY and PUSHOVER_TOKEN, or HA_WEBHOOK_URL)"
 
@@ -66,15 +70,48 @@ def _esc(text: Any, limit: int) -> str:
     return "".join(out).rstrip() + "…"
 
 
+def _zone() -> dt.tzinfo:
+    """Az uzenetek idozonaja (NOTIFY_TZ); ismeretlen nevnel UTC, mert az ertesites emiatt nem maradhat el."""
+    name = CFG["NOTIFY_TZ"]
+    if name and name != "UTC":
+        try:
+            return zoneinfo.ZoneInfo(name)
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+            log("NOTIFY_TZ is not a known time zone, the messages use UTC", key="notify_tz", event="notify.tz.unknown", level="warning")
+    return dt.timezone.utc
+
+
+def _span(first: Any, last: Any) -> str:
+    """Ket UTC-idobelyeg -> '24 Dec 07:40 – 25 Dec 07:20', egy napon belul '24 Dec 07:40 – 09:10', azonos percnel '24 Dec 09:26, once'.
+    Ha a zona UTC, a szoveg ezt kiirja. Hianyzo idonel ures."""
+    a, b = parse_ts(first), parse_ts(last)
+    if a is None or b is None:
+        return ""
+    zone = _zone()
+    a, b = (t.replace(tzinfo=dt.timezone.utc).astimezone(zone) for t in (a, b))
+    day_a, day_b = (f"{t.day} {MONTHS[t.month - 1]}" for t in (a, b))
+    utc = " UTC" if zone is dt.timezone.utc else ""
+    if (day_a, f"{a:%H:%M}") == (day_b, f"{b:%H:%M}"):
+        return f"{day_a} {a:%H:%M}{utc}, once"
+    return f"{day_a} {a:%H:%M} – {'' if day_a == day_b else day_b + ' '}{b:%H:%M}{utc}"
+
+
+def _when(i: dict[str, Any]) -> str:
+    return ", ".join(p for p in (_span(i.get("first_seen"), i.get("last_seen")), "resolved" if i.get("status") == "resolved" else "") if p)
+
+
 def _bullets(header: str, issues: list[dict[str, Any]], most: int, width: int, colour: bool) -> str:
     """Felkover fejlec es ugyenkent egy sor; a most feletti ugyekbol csak a darabszam latszik."""
     if not issues:
         return ""
-    lines = [f"<b>{header}</b>"]
+    lines = [f"<b>{header}</b>"] if header else []
     for i in issues[:most]:
         named = str(i.get("title") or "").lower()      # amit a cim mar megnevez, azt nem ismeteljuk
         hosts = _esc(", ".join([str(h) for h in i.get("hosts") or [] if str(h).lower() not in named][:3]), width // 3)
         lines.append(f"{MARKS.get(str(i.get('severity')), '•') if colour else '•'} {_esc(i.get('title'), width)}" + (f" ({hosts})" if hosts else ""))
+        when = _when(i) if colour else ""
+        if when:
+            lines.append(f"\u2003{when}")               # em-koz: a HTML nem vonja ossze, igy behuzas marad
     if len(issues) > most:
         lines.append(f"… +{len(issues) - most} more")
     return "\n".join(lines)
@@ -82,11 +119,15 @@ def _bullets(header: str, issues: list[dict[str, Any]], most: int, width: int, c
 
 def _pushover_text(result: dict[str, Any], issues: list[dict[str, Any]]) -> dict[str, str]:
     """Tagolt uzenet a telefonra (2026-12-23, a felhasznalo kerese): a cimben szin, sulyossag es a hiba neve; a szovegben gep, osszefoglalo,
-    felsorolas. Az orok megjegyzese ([guard: ...]) kimarad, a konzolon olvashato. issues: sulyossag szerint csokkeno sorrendben."""
+    idopontok, felsorolas. Ha az osszefoglalo csak a felsorolast ismetli (guards.consistent_summary), kimarad.
+    Az orok megjegyzese ([guard: ...]) kimarad, a konzolon olvashato. issues: sulyossag szerint csokkeno sorrendben."""
     sev, kind = max_severity(issues), result["kind"]
     notes = "; ".join(result.get("guard_notes") or [])
     summary = str(result.get("summary") or "").replace(f"[guard: {notes}] ", "", 1)
     single = kind == "incident" and len(issues) == 1
+    if issues and not single:
+        summary = LIST_SUMMARY_RX.sub(lambda m: f"{m[1]}." if m[1] else "", summary).strip()
+    times = _when(issues[0]) if single else _span(*(str(result.get("window") or "").split("..") + [""])[:2]) if kind == "digest" else ""
     if not issues:
         title = f"🟢 AIOps {kind}: all clear"
     elif kind == "incident":
@@ -94,18 +135,18 @@ def _pushover_text(result: dict[str, Any], issues: list[dict[str, Any]]) -> dict
         title = f"{MARKS[sev]} {sev.upper()} · {name}" + (f" (+{len(issues) - 1})" if len(issues) > 1 else "")
     else:
         title = f"{MARKS[sev]} AIOps {kind}: {sev}"
-    head = body = tail = ""
-    for width in (120, 90, 60):                        # hosszu felsorolasnal rovidebb sorok, hogy az osszefoglalonak maradjon hely
+    message = ""
+    for width in (120, 90, 60, 40):                        # hosszu felsorolasnal rovidebb sorok, hogy az osszefoglalonak maradjon hely
         hosts = _esc(", ".join([str(h) for h in issues[0].get("hosts") or []][:3]), width) if single else ""
-        head = f"<b>Host:</b> {hosts}\n\n" if hosts else ""
-        blocks = ["" if single else _bullets("Issues:", issues, 4, width, True),
+        head = "\n".join(l for l in (f"<b>Host:</b> {hosts}" if hosts else "", f"<b>{'Time' if single else 'Period'}:</b> {times}" if times else "") if l)
+        blocks = ["" if single else _bullets("Issues:" if summary else "", issues, 4, width, True),
                   _bullets("Also seen, left to the daily digest:", result.get("side_issues") or [], 3, width, False)]
-        tail = "".join(f"\n\n{b}" for b in blocks if b)
-        room = PUSHOVER_MAX_MESSAGE - len(head) - len(tail)
+        room = PUSHOVER_MAX_MESSAGE - sum(len(b) + 2 for b in [head, *blocks] if b)
         body = _esc(summary, room)
+        message = "\n\n".join(b for b in [head, body, *blocks] if b)
         if room >= MIN_SUMMARY or not body.endswith("…"):
             break
-    return {"title": title, "message": (head + body + tail).strip()}
+    return {"title": title, "message": message}
 
 
 def channels() -> list[str]:

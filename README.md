@@ -64,6 +64,7 @@ See [`docker-compose.example.yml`](docker-compose.example.yml) (image `ghcr.io/a
 | `CONSOLE_ADMIN_TOKEN` | full access (required; at least 32 random characters) |
 | `CONSOLE_READ_TOKEN`, `CONSOLE_OPERATOR_TOKEN`, `CONSOLE_METRICS_TOKEN` | optional: read + proposals, day-to-day operations, `/metrics` only |
 | `PUSHOVER_USER_KEY`, `PUSHOVER_TOKEN` | optional Pushover keys for notifications (both are needed); no message bypasses the quiet hours |
+| `NOTIFY_TZ` | time zone of the times in the Pushover messages, for example `Europe/Budapest`; default `UTC` |
 | `HA_WEBHOOK_URL` | optional Home Assistant webhook for notifications; the fallback when Pushover is set and fails |
 | `SSO_*` | optional single sign-on behind an authenticating proxy, see below |
 

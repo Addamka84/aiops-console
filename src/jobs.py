@@ -18,7 +18,7 @@ import llm
 import alertev
 from alertev import alert_evidence, rule_evidence_query, rule_of
 from core import CFG, STATUS, iso, log, utcnow
-from guards import consistent_summary, detector_cap, ground_issues, text_ungrounded, guard_burst, guard_cause, guard_digest_level, guard_focus, focus_rank, guard_monitor_hosts, guard_resolved, guard_severity, guard_stale, incident_anchors, max_severity, thin_cap, timed_rows, vocabulary
+from guards import consistent_summary, detector_cap, ground_issues, text_ungrounded, guard_burst, guard_cause, guard_digest_level, guard_focus, focus_rank, guard_monitor_hosts, guard_resolved, guard_severity, guard_stale, guard_times, incident_anchors, max_severity, thin_cap, timed_rows, vocabulary
 from llm import OllamaError, parse_output
 from notify import build_notification, send_notification, should_notify
 from prefilter import cut
@@ -211,6 +211,7 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
     guard_notes += burst_notes
     guard_counts["burst"] = len(burst_notes)
     changed = changed or bool(burst_notes)
+    issues = guard_times(issues, rows)                      # a guard_monitor_hosts elott: az a gepet atirhatja, a sorok a regihez tartoznak
     issues, mon_notes = guard_monitor_hosts(issues, rows, raw, core.TOPOLOGY)
     guard_notes += mon_notes
     guard_counts["monitor_hosts"] = len(mon_notes)

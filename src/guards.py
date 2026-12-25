@@ -19,6 +19,9 @@ Notes = list[str]                # az orok megjegyzesei (a jelentes [guard: ...]
 _ACK_RX = re.compile(r"(?i)\b(already acknowledged|acknowledged|known issue|already known)\b")
 
 
+LIST_SUMMARY_RX = re.compile(r"\d+ issue\(s\): \[\w.*?(?: \((\d+ known issue\(s\) left out)\))?\.$", re.S)   # a consistent_summary felsorolasa
+
+
 def consistent_summary(summary: str, issues: Issues, dropped: list, known_rx: Iterable[re.Pattern] = (), known_present: bool = False,
                        changed: bool = False) -> str:
     """Ha az utoszures ismert ugyet dobott el, vagy a modell osszefoglaloja egy ismert ugyre hivatkozik (a match_output regexe szerint, vagy
@@ -220,6 +223,30 @@ def _issue_rows(i: dict[str, Any], rows: list[tuple]) -> list[tuple]:
         m = r[5] if len(r) > 5 else ""
         return bool(m) and ((len(m) >= _MSG_MIN and m in text_n) or (len(ev_n) >= _MSG_MIN and ev_n in m))
     return [r for r in rows if r[0] in hosts and ((len(r[1]) >= 3 and (r[1] in text or re.sub(r"[\s_-]+", "", r[1]) in flat)) or msg_hit(r))]
+
+
+def _quoted_rows(i: dict[str, Any], rows: list[tuple]) -> list[tuple]:
+    """Azok a sorok, amelyek uzenetet az ugy bizonyiteka vagy ok-idezete darabonkent (';', '|', '...' kozott) szo szerint idezi."""
+    text = _qnorm(f"{i.get('evidence', '')} ; {i.get('cause_quote', '')}")
+    parts = [re.sub(r"^0x ", "", p.strip()) for p in re.split(r"\.\.\.|…|;|\|", text)]
+    parts = [p for p in parts if len(p) >= _MSG_MIN]
+    return [r for r in rows if len(r) > 5 and r[5] and (any(p in r[5] for p in parts) or (len(r[5]) >= _MSG_MIN and r[5] in text))]
+
+
+def guard_times(issues: Issues, rows: list[tuple]) -> Issues:
+    """Az ugy elso es utolso elofordulasa (first_seen / last_seen, UTC) a naplo mintasoraibol, nem a modelltol (2026-12-25: a digest egy 3 perces,
+    elozo esti ujrainditast 'Unreachable'-kent irt, idopont nelkul). Ha a bizonyitek szo szerint idez sorokat, csak azok szamitanak, kulonben
+    minden sor, ami a hosthoz es az azonositohoz tartozik. Bizonyito sor vagy ismert ido nelkul nincs idopont."""
+    out = []
+    for i in issues:
+        i = {k: v for k, v in i.items() if k not in ("first_seen", "last_seen")}
+        hosts = {str(h).lower() for h in i.get("hosts") or []}
+        ev = _quoted_rows(i, [r for r in rows if r[0] in hosts]) or _issue_rows(i, rows)
+        ev = [r for r in ev if len(r) > 4 and r[2] is not None and r[4] is not None]
+        if ev:
+            i.update(first_seen=f"{min(r[4] for r in ev):%Y-%m-%dT%H:%M:%SZ}", last_seen=f"{max(r[2] for r in ev):%Y-%m-%dT%H:%M:%SZ}")
+        out.append(i)
+    return out
 
 
 def guard_digest_level(issues: Issues, rows: list[tuple], alerts: Sequence[dict] = ()) -> tuple[Issues, Notes]:

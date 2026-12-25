@@ -4,6 +4,16 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.19] - 2026-12-25
+
+### Added
+- Pushover messages say when it happened. The digest shows its period and, under each issue, the first and last matching log line (`24 Dec 07:40 – 25 Dec 07:20`, or `24 Dec 09:26, once`); an incident has a `Time` line. A resolved issue is marked. Before, an issue from the evening before looked like a current one.
+  - The times come from the log lines behind the issue, never from the model. Without a matching line there is no time. When the evidence does not quote a line, all lines of that host and source count, so the span can be too wide.
+  - `NOTIFY_TZ` (environment, default `UTC`) sets the time zone, for example `Europe/Budapest`. In UTC the messages say so.
+
+### Changed
+- The Pushover digest leaves out the summary when it only repeats the list of issues. The Home Assistant webhook gets the same text as before.
+
 ## [2.1.0-alpha.18] - 2026-12-23
 
 ### Changed

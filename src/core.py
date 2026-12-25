@@ -50,6 +50,7 @@ CFG: dict[str, Any] = {
     "HA_WEBHOOK_URL": os.environ.get("HA_WEBHOOK_URL", "").strip(),
     "NOTIFY_MIN_SEVERITY": os.environ.get("NOTIFY_MIN_SEVERITY", "medium"),  # incidensekre: ettol a sulyossagtol kuld
     "NOTIFY_DIGEST": os.environ.get("NOTIFY_DIGEST", "always"),               # always | issues | off
+    "NOTIFY_TZ": os.environ.get("NOTIFY_TZ", "UTC").strip(),                  # az uzenetben levo idopontok idozonaja, pl. Europe/Budapest
     "NOTIFY_TIMEOUT": _env_int("NOTIFY_TIMEOUT", 5),                          # mp / kiserlet (2 kiserlet)
     "HEARTBEAT_S": _env_int("HEARTBEAT_S", 300),   # mp: eletjel a tarba (pipeline:ai kind:heartbeat); 0 = kikapcsolva
     # Ujdonsag- es gyakorisag-ugras eszleles (novelty.py). 'report': csak a Status oldalon es a napi osszefoglaloban jelenik meg.
