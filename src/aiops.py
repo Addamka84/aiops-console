@@ -48,7 +48,7 @@ from notify import notify_test
 from redact import redact
 
 
-__version__ = "2.1.0-alpha.19"
+__version__ = "2.1.0-alpha.20"
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS: queue.Queue = queue.Queue()
@@ -524,10 +524,13 @@ def endpoint_check_tick() -> None:
         pool.check_all()
         STATUS["endpoints"] = pool.status()
         _CHECK["pool"], _CHECK["last"] = pool, time.monotonic()
+    if pool is not None and any(e["gen_blocked"] for e in pool.eps):
+        pool.check_gen()                  # csak a gyanus / beragadt vegpontokon, a sajat visszalepesuk szerint
+        STATUS["endpoints"] = pool.status()
 
 
 def endpoint_check_loop() -> None:
-    """Sajat szal: minden LLM-vegpont elerhetosegi proba az ENDPOINT_CHECK_S szerint, modellhivas nelkul (az idokoz valtozasat <= 5 mp keses mellett veszi fel). Leall: lifecycle.stop_all()."""
+    """Sajat szal: minden LLM-vegpont elerhetosegi proba az ENDPOINT_CHECK_S szerint, modellhivas nelkul; a valasz nelkul maradt munka utan probageneralas (az idokoz valtozasat <= 5 mp keses mellett veszi fel). Leall: lifecycle.stop_all()."""
     while not lifecycle.stopping():
         try:
             endpoint_check_tick()

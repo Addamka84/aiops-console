@@ -20,6 +20,7 @@ SPEC: dict[str, dict[str, Any]] = {
     "KEEP_ALIVE": {"type": "keepalive", "desc": "How long Ollama keeps the model in memory after a call (e.g. 2m)."},
     "PROBE_TIMEOUT": {"type": "int", "min": 1, "max": 30, "desc": "Endpoint reachability probe timeout (s)."},
     "GEN_TIMEOUT": {"type": "int", "min": 10, "max": 1800, "desc": "Maximum duration of one generation (s)."},
+    "GEN_CHECK_TIMEOUT": {"type": "int", "min": 10, "max": 300, "desc": "When a job gets no answer from the model, a very short test generation decides whether the endpoint is stuck; it waits this long (s). Must cover loading the model. A working endpoint is never tested."},
     "BACKOFF_MIN": {"type": "int", "min": 10, "max": 3600, "desc": "First retry delay for a down endpoint (s)."},
     "BACKOFF_MAX": {"type": "int", "min": 60, "max": 86400, "desc": "Upper bound of the retry delay (s)."},
     "ENDPOINT_CHECK_S": {"type": "int", "min": 15, "max": 600, "desc": "How often the background job checks every LLM endpoint (s). Only reachability and the presence of the model are queried, the model is never called; the Status page shows the result and the time of the last check."},

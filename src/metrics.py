@@ -229,8 +229,9 @@ def collect_runtime() -> list[Family]:
     try:
         eps = aiops.STATUS.get("endpoints") or []
         up = sum(1 for e in eps if e.get("state") == "up")
-        add("aiops_llm_endpoints", "gauge", "Configured LLM endpoints by state (count, no URLs).",
-            [((("state", "up"),), up), ((("state", "down"),), len(eps) - up)])
+        stuck = sum(1 for e in eps if e.get("state") in ("stuck", "suspect"))
+        add("aiops_llm_endpoints", "gauge", "Configured LLM endpoints by state: up, down (not reachable), stuck (reachable, but does not generate). Count, no URLs.",
+            [((("state", "up"),), up), ((("state", "down"),), len(eps) - up - stuck), ((("state", "stuck"),), stuck)])
     except Exception:  # noqa: BLE001
         pass
     try:

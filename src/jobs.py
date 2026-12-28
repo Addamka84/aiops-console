@@ -19,7 +19,7 @@ import alertev
 from alertev import alert_evidence, rule_evidence_query, rule_of
 from core import CFG, STATUS, iso, log, utcnow
 from guards import consistent_summary, detector_cap, ground_issues, text_ungrounded, guard_burst, guard_cause, guard_digest_level, guard_focus, focus_rank, guard_monitor_hosts, guard_resolved, guard_severity, guard_stale, guard_times, incident_anchors, max_severity, thin_cap, timed_rows, vocabulary
-from llm import OllamaError, parse_output
+from llm import NoAnswer, OllamaError, parse_output
 from notify import build_notification, send_notification, should_notify
 from prefilter import cut
 from redact import redact, redact_obj
@@ -184,8 +184,13 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
     except (OllamaError, ValueError, KeyError) as e:
         if replay:
             raise ReplayError(f"model call failed: {e}")
-        pool.mark_down(ep, f"generalas sikertelen: {e}")
+        if isinstance(e, NoAnswer):
+            pool.no_answer(ep, e)       # lehet, hogy beragadt: probageneralas dont (llm.EndpointPool.check_gen)
+        else:
+            pool.answered(ep)           # a modell dolgozott, csak a valasz hasznalhatatlan: rovid szunet, hogy a kovetkezo vegpont is sorra keruljon
+            pool.mark_down(ep, f"generalas sikertelen: {e}")
         return "retry"
+    pool.answered(ep)
     secs = round(time.monotonic() - t0, 1)
     issues, dropped = known.post_filter(out["issues"])
     issues, ungrounded = ground_issues(issues, user)

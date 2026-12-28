@@ -133,6 +133,12 @@ class _CannedPool:
     def mark_down(self, ep: dict[str, Any], reason: Any) -> None:
         pass
 
+    def answered(self, ep: dict[str, Any]) -> None:
+        pass
+
+    def no_answer(self, ep: dict[str, Any], reason: Any) -> None:
+        pass
+
 
 @contextlib.contextmanager
 def _patched(case: dict[str, Any], defaults: dict[str, Any], model: str, captured: dict[str, Any]):

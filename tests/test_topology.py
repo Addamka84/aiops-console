@@ -228,6 +228,9 @@ class InputTests(IsolatedTestCase):
             def pick(self):
                 return {"url": "http://x"}
 
+            def answered(self, ep):
+                pass
+
             def mark_down(self, ep, why):
                 pass
 

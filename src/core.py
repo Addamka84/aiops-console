@@ -27,6 +27,7 @@ CFG: dict[str, Any] = {
     "KEEP_ALIVE": os.environ.get("KEEP_ALIVE", "2m"),  # a gamer gepen ne foglalja sokaig a VRAM-ot
     "PROBE_TIMEOUT": _env_int("PROBE_TIMEOUT", 3),     # mp: a vegpont elerhetosegi probe (connect + valasz)
     "GEN_TIMEOUT": _env_int("GEN_TIMEOUT", 240),       # mp: egy generalas legfeljebb ennyi ideig tarthat
+    "GEN_CHECK_TIMEOUT": _env_int("GEN_CHECK_TIMEOUT", 60),  # mp: a probageneralas hatarideje egy valasz nelkul maradt munka utan (10-300)
     "BACKOFF_MIN": _env_int("BACKOFF_MIN", 120),       # mp: lent levo vegpont elso ujraprobalasa
     "BACKOFF_MAX": _env_int("BACKOFF_MAX", 1800),      # mp: az ujraprobalas felso hatara
     "ENDPOINT_CHECK_S": _env_int("ENDPOINT_CHECK_S", 60),  # mp: a hatterszal ennyi idonkent ellenorzi MINDEN LLM-vegpont elerhetoseget (modellhivas nelkul; 15-600)

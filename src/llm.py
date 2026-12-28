@@ -46,7 +46,16 @@ SCHEMA = {
 
 
 class OllamaError(Exception):
-    pass
+    """A modellhivas hibaja: a vegpont valaszolt, de a valasz nem hasznalhato (4xx, levagott, ervenytelen)."""
+
+
+class NoAnswer(OllamaError):
+    """A vegpont nem adott valaszt a generalasra (idotullepes, megszakadt kapcsolat, HTTP 5xx): lehet, hogy beragadt."""
+
+
+def _raise_status(status: int, raw: bytes) -> None:
+    if status != 200:
+        raise (NoAnswer if status >= 500 else OllamaError)(f"HTTP {status}: {raw[:200]!r}")
 
 
 def _http(url: str, method: str, path: str, body: bytes | None = None, timeout: float = 5,
@@ -106,13 +115,18 @@ DOWN_WARN_AFTER = 3     # ennyi egymas utani sikertelen ellenorzes/probalkozas u
 
 
 class EndpointPool:
-    """Prioritasi sorrendu vegpontok; a nem elerhetoeket exponencialis visszalepessel kerulgeti."""
+    """Prioritasi sorrendu vegpontok; a nem elerhetoeket exponencialis visszalepessel kerulgeti.
+
+    Ket fuggetlen allapot: az elerhetoseg (state: a modell-lista lekerdezheto-e) es a generalas (gen: '' | 'suspect' | 'stuck'). Egy beragadt
+    modellszerver a listat tovabbra is kiszolgalja, ezert a 'gen' allapotot a lista SOHA nem oldja fel, csak egy generalas (check_gen, answered).
+    suspect: egy munka nem kapott valaszt, a probageneralas meg hatravan. stuck: a proba sem kapott, vagy DOWN_WARN_AFTER munka egymas utan nem."""
 
     def __init__(self, urls: Iterable[str], model: str) -> None:
         self.model = model
         self._lock = threading.Lock()   # az allapotot a munka-szal (pick/mark_down) es az ellenorzo szal (check_all) is irja
         self.eps: list[dict[str, Any]] = [{"url": u, "down_until": 0.0, "fails": 0, "state": "unknown", "checked": "", "latency_ms": None, "why": "",
-                                           "down_checks": 0} for u in urls]
+                                           "down_checks": 0, "gen": "", "gen_why": "", "gen_fails": 0, "gen_checks": 0, "gen_blocked": False,
+                                           "gen_due": 0.0, "gen_until": 0.0} for u in urls]
 
     def _probe(self, ep: dict[str, Any]) -> tuple[bool, str]:
         """Rovid timeoutu elerhetoseg- es modell-ellenorzes. -> (ok, ok_text)"""
@@ -134,7 +148,67 @@ class EndpointPool:
             return False, f"a modell ({m}) nincs a vegponton"
         return True, "ok"
 
+    @staticmethod
+    def _gen_reset(ep: dict[str, Any]) -> None:
+        ep.update(gen="", gen_why="", gen_fails=0, gen_checks=0, gen_blocked=False, gen_due=0.0, gen_until=0.0)
+
+    @staticmethod
+    def _backoff(n: int) -> float:
+        return float(min(CFG["BACKOFF_MAX"], CFG["BACKOFF_MIN"] * 2 ** min(max(n, 1) - 1, 20)))
+
+    def answered(self, ep: dict[str, Any]) -> None:
+        """Egy munka valaszt kapott a modelltol: a vegpont general."""
+        with self._lock:
+            self._gen_reset(ep)
+
+    def no_answer(self, ep: dict[str, Any], reason: Any) -> None:
+        """Egy munka nem kapott valaszt: a vegpont a probageneralasig (check_gen, az ellenorzo szalon) nem kap ujabb munkat."""
+        with self._lock:
+            ep["gen_fails"] += 1
+            ep["gen"] = "stuck" if ep["gen"] == "stuck" or ep["gen_fails"] >= DOWN_WARN_AFTER else "suspect"
+            ep["gen_why"] = f"answers but does not generate ({reason})"[:200]
+            ep["gen_blocked"], ep["gen_due"], ep["gen_checks"] = True, 0.0, 0
+        log(f"LLM endpoint did not answer a job: {ep['url']} ({reason}); a short test generation follows", key=("epgen", ep["url"]),
+            event="llm.endpoint.suspect", endpoint=ep["url"])
+
+    def check_gen(self) -> None:
+        """Rovid probageneralas a gyanus es a beragadt vegpontokon, ha esedekes. Egeszseges vegponton SOHA nem hivja a modellt.
+        Sikertelen proba: stuck, a kovetkezo BACKOFF_MIN..BACKOFF_MAX mulva. Sikeres: ujra kap munkat; de ha mar DOWN_WARN_AFTER munka egymas
+        utan nem kapott valaszt (a rovid proba atmegy, az elemzes nem), csak a visszalepes utan, es a jelzes egy sikeres munkaig megmarad."""
+        for ep in list(self.eps):
+            if not ep["gen_blocked"] or ep["gen_due"] > time.monotonic():
+                continue
+            ok, why = self._probe(ep)
+            if not ok:                       # kozben elerhetetlen lett: ez nem beragadas; a visszateresekor a check_all teszi esedekesse a probat
+                with self._lock:
+                    ep["state"], ep["why"] = "down", why
+                    ep["gen_due"] = time.monotonic() + max(15, CFG["ENDPOINT_CHECK_S"])
+                continue
+            try:
+                _test_generation(ep["url"], self.model)
+                err = ""
+            except OllamaError as e:
+                err = str(e)
+            with self._lock:
+                if err:
+                    ep["gen_checks"] += 1
+                    ep["gen"], ep["gen_why"] = "stuck", f"answers but does not generate ({err})"[:200]
+                    ep["gen_due"] = time.monotonic() + self._backoff(ep["gen_checks"])
+                elif ep["gen_fails"] >= DOWN_WARN_AFTER:
+                    ep["gen_blocked"] = False
+                    ep["gen_until"] = time.monotonic() + self._backoff(ep["gen_fails"] - DOWN_WARN_AFTER + 1)
+                    ep["gen_why"] = f"does not finish an analysis ({ep['gen_fails']} in a row), a short test works"
+                else:
+                    ep.update(gen="", gen_why="", gen_checks=0, gen_blocked=False, gen_due=0.0, gen_until=0.0)
+                stuck, reason = ep["gen"] == "stuck", err or "no analysis finishes, a short test works"
+            if stuck:
+                log(f"LLM endpoint stuck: {ep['url']} answers but does not generate ({reason})", key=("epgen", ep["url"]),
+                    event="llm.endpoint.stuck", level="warning", endpoint=ep["url"])
+            else:
+                log(f"LLM endpoint generates again: {ep['url']}", key=("epgen", ep["url"]), event="llm.endpoint.up", endpoint=ep["url"])
+
     def mark_down(self, ep: dict[str, Any], reason: Any) -> None:
+        """Elerhetetlen vegpont, vagy hasznalhatatlan (de megerkezett) valasz. A megerkezett valaszt a hivo az answered()-del is jelzi."""
         with self._lock:
             ep["fails"] += 1
             wait = min(CFG["BACKOFF_MAX"], CFG["BACKOFF_MIN"] * (2 ** (ep["fails"] - 1)))
@@ -148,7 +222,7 @@ class EndpointPool:
         """Az elso elerheto vegpont, vagy None. A lent levoket nem probalja a visszalepesi ido lejarta elott."""
         now = time.monotonic()
         for ep in self.eps:
-            if ep["down_until"] > now:
+            if ep["gen_blocked"] or max(ep["down_until"], ep["gen_until"]) > now:
                 continue
             ok, why = self._probe(ep)
             if ok:
@@ -173,6 +247,8 @@ class EndpointPool:
                 ep["latency_ms"] = ms if ok else None
                 ep["why"] = "" if ok else why
                 if ok:
+                    if ep["gen"] and ep["state"] == "down":      # ujraindult gep / szolgaltatas: a probageneralas azonnal esedekes, tiszta lappal
+                        ep.update(gen_fails=0, gen_checks=0, gen_blocked=True, gen_due=0.0, gen_until=0.0)
                     ep["state"], ep["fails"], ep["down_until"], ep["down_checks"] = "up", 0, 0.0, 0
                 else:
                     if ep["state"] != "down":
@@ -191,10 +267,34 @@ class EndpointPool:
                     down_checks=ep["down_checks"])
 
     def status(self) -> list[dict[str, Any]]:
+        """state: up | down (nem elerheto) | suspect | stuck (elerheto, de nem general) | unknown."""
         now = time.monotonic()
         with self._lock:
-            return [{"url": e["url"], "state": e["state"], "fails": e["fails"], "retry_in_s": max(0, int(e["down_until"] - now)),
-                     "checked": e.get("checked", ""), "latency_ms": e.get("latency_ms"), "why": e.get("why", "")} for e in self.eps]
+            out = []
+            for e in self.eps:
+                gen = e["gen"] if e["state"] != "down" else ""
+                until = max(e["gen_due"], e["gen_until"]) if gen else e["down_until"]
+                out.append({"url": e["url"], "state": gen or e["state"], "fails": e["fails"], "retry_in_s": max(0, int(until - now)),
+                            "checked": e["checked"], "latency_ms": e["latency_ms"], "why": e["gen_why"] if gen else e["why"]})
+            return out
+
+
+def _test_generation(ep_url: str, model: str) -> None:
+    """A leheto legkisebb generalas (GEN_CHECK_TIMEOUT mp-ig var). A NUM_CTX es a KEEP_ALIVE a munkake, hogy az Ollama ne toltse ujra a modellt.
+    A valasz tartalma nem szamit. Hiba: OllamaError. A modellhivas-metrikakba nem szamit bele."""
+    msgs = [{"role": "user", "content": "Say ok."}]
+    if CFG["LLM_API"] == "openai":
+        path, headers = "/v1/chat/completions", _auth(ep_url)
+        body: dict[str, Any] = {"model": model, "temperature": 0, "max_tokens": 16, "messages": msgs}
+    else:
+        path, headers = "/api/chat", {}
+        body = {"model": model, "stream": False, "think": False, "keep_alive": CFG["KEEP_ALIVE"], "messages": msgs,
+                "options": {"temperature": 0, "num_ctx": CFG["NUM_CTX"], "num_predict": 1}}
+    try:
+        status, raw = _http(ep_url, "POST", path, json.dumps(body).encode("utf-8"), timeout=CFG["GEN_CHECK_TIMEOUT"], headers=headers)
+    except (OSError, http.client.HTTPException) as e:
+        raise NoAnswer(f"test generation: {type(e).__name__}: {e}")
+    _raise_status(status, raw)
 
 
 def ollama_chat(ep_url: str, system: str, user: str, model: str | None = None) -> Any:
@@ -229,9 +329,8 @@ def _chat(ep_url: str, system: str, user: str, model: str | None = None) -> Any:
     try:
         status, raw = _http(ep_url, "POST", "/api/chat", body, timeout=CFG["GEN_TIMEOUT"])
     except (OSError, http.client.HTTPException) as e:
-        raise OllamaError(f"hivas sikertelen ({type(e).__name__}: {e})")
-    if status != 200:
-        raise OllamaError(f"HTTP {status}: {raw[:200]!r}")
+        raise NoAnswer(f"hivas sikertelen ({type(e).__name__}: {e})")
+    _raise_status(status, raw)
     try:
         resp = json.loads(raw)
     except ValueError:
@@ -254,12 +353,11 @@ def _openai_chat(ep_url: str, system: str, user: str, model: str | None = None) 
         try:
             status, raw = _http(ep_url, "POST", "/v1/chat/completions", body, timeout=CFG["GEN_TIMEOUT"], headers=_auth(ep_url))
         except (OSError, http.client.HTTPException) as e:
-            raise OllamaError(f"hivas sikertelen ({type(e).__name__}: {e})")
+            raise NoAnswer(f"hivas sikertelen ({type(e).__name__}: {e})")
         if status in (400, 422) and fmt is schema_fmt:
             _OPENAI_NO_SCHEMA.add(ep_url)   # a szerver nem tamogatja a sema szerinti kimenetet: json_object-tel ujra
             continue
-        if status != 200:
-            raise OllamaError(f"HTTP {status}: {raw[:200]!r}")
+        _raise_status(status, raw)
         try:
             resp = json.loads(raw)
             choice = resp["choices"][0]

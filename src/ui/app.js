@@ -873,7 +873,7 @@ async function pageStatus() {
           stateBadge(e.state), h('span', { class: 'mono small' }, e.url),
           e.checked ? h('span', { class: 'muted small', title: 'Last reachability check (the model is not called)' },
             'checked ' + fmtTime(e.checked) + (e.latency_ms !== null && e.latency_ms !== undefined ? ', ' + e.latency_ms + ' ms' : '')) : null,
-          e.state === 'down' ? h('span', { class: 'err small' }, (e.why || 'unreachable') + ' · retry in ' + e.retry_in_s + ' s') : null))),
+          ['down', 'stuck', 'suspect'].includes(e.state) ? h('span', { class: 'err small' }, (e.why || 'unreachable') + ' · retry in ' + e.retry_in_s + ' s') : null))),
       h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Service'),
         h('dl', { class: 'kv' },
           h('dt', {}, 'Started'), h('dd', {}, fmtTime(s.started)),

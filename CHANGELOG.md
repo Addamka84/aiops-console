@@ -4,6 +4,18 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.20] - 2026-12-28
+
+### Added
+- The console notices a stuck model endpoint: one that still answers the reachability check, but does not generate. Before, every successful reachability check cleared the failure, so jobs were sent to such an endpoint again and again, each waiting for `GEN_TIMEOUT`.
+  - When a job gets no answer (timeout, broken connection, HTTP 5xx), the endpoint gets no further jobs until a very short test generation succeeds. The other endpoints are used meanwhile. A working endpoint is never tested.
+  - If the test gets no answer either, the endpoint is `stuck`: shown on the Status page and logged as `llm.endpoint.stuck`. The test is repeated after `BACKOFF_MIN`, doubling up to `BACKOFF_MAX`, and at once when the endpoint was seen unreachable and came back. The endpoint is also `stuck` when three jobs in a row get no answer although the short test works.
+  - New setting `GEN_CHECK_TIMEOUT` (10-300 s, default 60): how long the test generation may take, including loading the model.
+  - A cut-off or invalid answer is not a sign of a stuck endpoint; it is handled as before.
+
+### Changed
+- `aiops_llm_endpoints` has a third state, `stuck`. `down` now counts only the endpoints that cannot be used because they are unreachable or were not checked yet. Alert on `aiops_llm_endpoints{state="stuck"} > 0`, for example for 15 minutes.
+
 ## [2.1.0-alpha.19] - 2026-12-25
 
 ### Added

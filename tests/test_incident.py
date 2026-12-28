@@ -37,6 +37,9 @@ class Pool:
         return {"url": "http://x"}  # van vegpont; a hamis modell hibaja utan a munka 'retry'
 
 
+    def answered(self, ep):
+        pass
+
     def mark_down(self, ep, why):
         pass
 

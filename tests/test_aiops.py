@@ -473,7 +473,8 @@ class JobTests(IsolatedTestCase):
             core.CFG["GEN_TIMEOUT"] = 1
             pool = llm.EndpointPool([ol_url], "qwen3.5:9b")
             self.assertEqual(jobs.run_job(self.job, self.known, pool), "retry")
-            self.assertEqual(pool.eps[0]["state"], "down")
+            self.assertEqual(pool.status()[0]["state"], "suspect")      # a probageneralasig nem kap ujabb munkat (test_endpoint_stuck.py)
+            self.assertIsNone(pool.pick())
             self.assertEqual(inserts, [])
         finally:
             vl.shutdown()

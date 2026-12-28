@@ -89,7 +89,7 @@ class CheckAllTests(IsolatedTestCase):
     def test_recovery_is_immediate_even_after_a_long_backoff(self):
         u, _ = self.fake()
         pool = llm.EndpointPool([u], MODEL)
-        pool.mark_down(pool.eps[0], "generalas sikertelen: x")
+        pool.mark_down(pool.eps[0], "nem elerheto (TimeoutError)")
         pool.eps[0]["fails"] = 6
         pool.eps[0]["down_until"] = time.monotonic() + 1800
         self.assertIsNone(pool.pick())                                                # a visszalepes miatt a munkak nem hasznaljak
