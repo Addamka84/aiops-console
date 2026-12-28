@@ -13,14 +13,14 @@ import time
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from merge import merge3
+from merge import merge3, undo3
 
 KEEP_REVISIONS = 200
 
 # Semaverzio (PRAGMA user_version, P1/6). SZABALY: csak hozzaado migracio (uj tabla, uj oszlop alapertekkel, uj index), hogy egy
 # rossz kiadas utan az elozo lemezkep az ujabb adatbazissal is fusson (a visszaallas egy image-csere). Ami ebbe nem fer bele,
 # kulon terv, kulon jovahagyas, kezi visszaallitoval.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def audit_hash(prev: str, ts: str, actor: str, action: str, detail: str) -> str:
@@ -43,7 +43,18 @@ def _m2_audit_hash(db: sqlite3.Connection) -> None:
         db.execute("UPDATE audit SET hash=? WHERE id=?", (prev, r[0]))
 
 
-MIGRATIONS = {1: _m1_baseline, 2: _m2_audit_hash}
+def _m3_revert_and_calls(db: sqlite3.Connection) -> None:
+    """3: a javaslat visszavonasa (ki, mikor) es a modellhivasok (prompt, nyers valasz) tara."""
+    cols = {r[1] for r in db.execute("PRAGMA table_info(proposals)")}
+    for c in ("reverted_ts", "reverted_by"):
+        if c not in cols:
+            db.execute(f"ALTER TABLE proposals ADD COLUMN {c} TEXT")
+    db.execute("""CREATE TABLE IF NOT EXISTS llm_calls (id TEXT PRIMARY KEY, ts TEXT NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL,
+                  endpoint TEXT NOT NULL, system TEXT NOT NULL, user TEXT NOT NULL, answer TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS llm_calls_ts ON llm_calls (ts)")
+
+
+MIGRATIONS = {1: _m1_baseline, 2: _m2_audit_hash, 3: _m3_revert_and_calls}
 
 
 def now_iso() -> str:
@@ -186,7 +197,8 @@ class Store:
     # ---- javaslatok (a felhasznalo hagyja jova)
     @staticmethod
     def _prop(row: sqlite3.Row) -> dict[str, Any]:
-        d = {k: row[k] for k in ("id", "ts", "author", "key", "base_rev", "comment", "status", "decided_ts", "decided_by")}
+        d = {k: row[k] for k in ("id", "ts", "author", "key", "base_rev", "comment", "status", "decided_ts", "decided_by",
+                                "reverted_ts", "reverted_by")}
         d["content"] = json.loads(row["content"])
         return d
 
@@ -259,6 +271,49 @@ class Store:
             self._audit(actor, f"proposal.{'approve' if approve else 'reject'}", f"proposal {pid}")
             self.db.commit()
         return rid
+
+    def revert(self, pid: int, actor: str, validate: Callable[[str, Any], Any] | None = None) -> int | None:
+        """Egy elfogadott javaslat visszavonasa: csak az O valtoztatasa megy vissza, a kesobbiek maradnak (merge.undo3).
+        -> az uj konfig-verzio, vagy None, ha a valtoztatas mar nem volt ervenyben (akkor csak az allapot valtozik)."""
+        with self.lock:
+            p = self.proposal(pid)
+            if p["status"] != "approved":
+                raise StoreError(f"proposal {pid} is already {p['status']}" if p["status"] != "pending" else f"proposal {pid} is still pending, not already approved")
+            try:
+                before = self.revision(p["key"], p["base_rev"])["content"] if p["base_rev"] else {}
+            except StoreError:
+                raise StoreError(f"cannot undo proposal {pid}, stale: the revision before it is no longer kept") from None
+            cur = (self.current(p["key"]) or {"content": {}})["content"]
+            merged, conflicts = undo3(before, p["content"], cur)
+            if conflicts:
+                raise StoreError("stale: changed again since the approval: " + ", ".join(conflicts[:5]) + "; undo it by hand or on the History page")
+            rid = None
+            if merged != cur:
+                rid = self.put(p["key"], validate(p["key"], merged) if validate else merged, actor, f"undo of proposal {pid}: {p['comment']}")
+            self.db.execute("UPDATE proposals SET status='reverted', reverted_ts=?, reverted_by=? WHERE id=?", (now_iso(), actor, pid))
+            self._audit(actor, "proposal.revert", f"proposal {pid}" + ("" if rid else " (its change was no longer in effect)"))
+            self.db.commit()
+        return rid
+
+    # ---- modellhivasok (prompt + nyers valasz): csak itt, a VictoriaLogsba nem kerul
+    def llm_call_add(self, c: dict[str, Any]) -> None:
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO llm_calls (id, ts, kind, model, endpoint, system, user, answer) VALUES (?,?,?,?,?,?,?,?)",
+                            (c["id"], now_iso(), c["kind"], c["model"], c["endpoint"], c["system"], c["user"], c["answer"]))
+            self.db.commit()
+
+    def llm_call(self, rid: str) -> dict[str, Any] | None:
+        with self.lock:
+            r = self.db.execute("SELECT * FROM llm_calls WHERE id=?", (rid,)).fetchone()
+        return dict(r) if r else None
+
+    def llm_prune(self, keep_days: int) -> int:
+        """A keep_days napnal regebbiek torlese; 0 = mind. -> a torolt sorok szama"""
+        cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=keep_days)).strftime("%Y-%m-%dT%H:%M:%SZ") if keep_days > 0 else "9999"
+        with self.lock:
+            n = self.db.execute("DELETE FROM llm_calls WHERE ts < ?", (cutoff,)).rowcount
+            self.db.commit()
+        return n
 
     # ---- ujdonsag-eszleles (novelty.py): minta-alapvonal, leletek, allapot. A konfig-verziozashoz nem tartozik.
     def nov_meta(self, k: str, default: str = "") -> str:

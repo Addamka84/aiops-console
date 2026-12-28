@@ -48,7 +48,7 @@ from notify import notify_test
 from redact import redact
 
 
-__version__ = "2.1.0-alpha.20"
+__version__ = "2.1.0-alpha.21"
 
 # A konzol (API/UI) parancsai a hatterszalnak: {"cmd": "digest", "hours": N} | {"cmd": "notify-test"}
 COMMANDS: queue.Queue = queue.Queue()
@@ -654,6 +654,25 @@ def run_next(state: State, known: Any, pool: Any, on_start: Callable[[dict[str, 
     return res
 
 
+def call_recorder(store: Any) -> Callable[[dict[str, Any]], None]:
+    """A modellhivas megorzese a konzol taraban (jobs.RECORD_CALL); PROMPT_KEEP_DAYS=0: nem tarol."""
+    def record(call: dict[str, Any]) -> None:
+        if CFG["PROMPT_KEEP_DAYS"] > 0:
+            store.llm_call_add(call)
+    return record
+
+
+_PRUNE: dict[str, Any] = {"last": None, "days": None}
+
+
+def prune_calls(store: Any, force: bool = False) -> None:
+    """A lejart modellhivasok torlese orankent, es azonnal, ha a megorzesi ido valtozott."""
+    days = CFG["PROMPT_KEEP_DAYS"]
+    if force or _PRUNE["last"] is None or days != _PRUNE["days"] or time.monotonic() - _PRUNE["last"] >= 3600:
+        _PRUNE.update(last=time.monotonic(), days=days)
+        store.llm_prune(days)
+
+
 def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
     """get_known: hivhato, ami az aktualis Known-t adja (a konfig valtozasat a konzol utan azonnal felveszi).
     store: a konfig-tar; ha van, az ujdonsag-eszlelo (novelty.py) is fut, es a napi osszefoglalo bemenete kap egy szakaszt.
@@ -678,6 +697,7 @@ def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
     lifecycle.start(endpoint_check_loop, "endpoint-check")
     if store is not None:
         import novelty  # kesve: a novelty az aiops-ot importalja
+        jobs.RECORD_CALL = call_recorder(store)
         core.DIGEST_EXTRAS = lambda t_from, t_to: novelty.digest_lines(store, t_from, t_to)  # noqa: E731
         # Sajat szal: az elozmeny-feltoltes lassu VictoriaLogs-lekerdezesei ne tartsak fel az incidenseket, a digestet, az eletjelet.
         lifecycle.start(novelty.run_loop, "novelty", args=(store, get_known))
@@ -707,6 +727,8 @@ def service_loop(get_known: Callable[[], Any], store: Any = None) -> None:
             flush_alerts(state, now)
             expire_jobs(state)
             flush_audit(store)
+            if store is not None:
+                prune_calls(store)
             if state["pending"]:
                 assert pool is not None     # a fenti 'key != pool_key' ag az elso korben mindig beallitja
                 run_next(state, known, pool, on_start)

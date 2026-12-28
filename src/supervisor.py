@@ -126,7 +126,7 @@ def snapshot(store: Store, now: dt.datetime | None = None) -> dict[str, Any]:
     snap: dict[str, Any] = {"window_hours": WINDOW_H, "now": core.iso(now), "novelty": {}, "alerts": [], "incident": None, "proposals": {},
             "notes": ["novelty.known_patterns_baseline is the size of the learned baseline of known log patterns, NOT a number of findings or problems.",
                       "novelty.open_findings are unreviewed new-pattern / rate-spike findings (mostly harmless); they are not incidents.",
-                      "Proposals with status approved are changes that were already applied; only status pending waits for a decision.",
+                      "Proposals with status approved are changes that were already applied; only status pending waits for a decision; reverted ones were approved and later undone.",
                       "An empty alerts list means no alert fired in the window."]}
     try:
         c = store.nov_counts()
@@ -871,8 +871,8 @@ def make_proposals(store: Store, findings: Iterable[dict[str, Any]],
             continue
         if p["status"] in ("pending", "approved"):
             blocked.add(m.group(1))
-        elif p["status"] == "rejected":
-            t = _parse_ts(p.get("decided_ts"))
+        elif p["status"] in ("rejected", "reverted"):
+            t = _parse_ts(p.get("reverted_ts") or p.get("decided_ts"))
             if t is None or (now - t).days < REJECTED_COOLDOWN_DAYS:
                 blocked.add(m.group(1))
     # 2.1: hasonlo zaj-javaslat (mas regex, ugyanaz a minta) sem jon ujra. A fuggo 'known' javaslatok (barkie) es a supervisor 30 napon belul
@@ -884,8 +884,8 @@ def make_proposals(store: Store, findings: Iterable[dict[str, Any]],
             continue
         if p["status"] == "pending":
             how = "pending"
-        elif p["status"] == "rejected" and p["author"] == PROPOSAL_AUTHOR:
-            t = _parse_ts(p.get("decided_ts"))
+        elif p["status"] in ("rejected", "reverted") and p["author"] == PROPOSAL_AUTHOR:
+            t = _parse_ts(p.get("reverted_ts") or p.get("decided_ts"))
             if t is not None and (now - t).days >= REJECTED_COOLDOWN_DAYS:
                 continue
             how = "recently rejected"

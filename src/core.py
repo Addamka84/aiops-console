@@ -53,6 +53,7 @@ CFG: dict[str, Any] = {
     "NOTIFY_DIGEST": os.environ.get("NOTIFY_DIGEST", "always"),               # always | issues | off
     "NOTIFY_TZ": os.environ.get("NOTIFY_TZ", "UTC").strip(),                  # az uzenetben levo idopontok idozonaja, pl. Europe/Budapest
     "NOTIFY_TIMEOUT": _env_int("NOTIFY_TIMEOUT", 5),                          # mp / kiserlet (2 kiserlet)
+    "PROMPT_KEEP_DAYS": _env_int("PROMPT_KEEP_DAYS", 30),   # nap: a modellhivasok (prompt + nyers valasz) megorzese; 0 = nem tarol
     "HEARTBEAT_S": _env_int("HEARTBEAT_S", 300),   # mp: eletjel a tarba (pipeline:ai kind:heartbeat); 0 = kikapcsolva
     # Ujdonsag- es gyakorisag-ugras eszleles (novelty.py). 'report': csak a Status oldalon es a napi osszefoglaloban jelenik meg.
     "NOVELTY_MODE": os.environ.get("NOVELTY_MODE", "report"),                    # off | report

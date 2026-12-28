@@ -79,7 +79,7 @@ textarea { width: 100%; resize: vertical; }
 .sev-medium { background: var(--warn-bg); color: var(--warn); }
 .b-pending { background: var(--warn-bg); color: var(--warn); }
 .b-approved { background: var(--ok-bg); color: var(--ok); }
-.b-rejected { background: var(--bad-bg); color: var(--bad); }
+.b-rejected, .b-reverted { background: var(--bad-bg); color: var(--bad); }
 .b-stale { background: var(--warn-bg); color: var(--warn); }
 .issue { border-top: 1px solid var(--line); padding: 8px 0; }
 .issue:first-child { border-top: 0; }

@@ -656,7 +656,7 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
         return {"id": pid, "status": "pending", "diff": unified(cur, doc)}
 
     def prop_view(p: dict[str, Any], with_diff: bool = True) -> dict[str, Any]:
-        out = {k: p[k] for k in ("id", "ts", "author", "key", "comment", "status", "decided_ts", "decided_by", "base_rev")}
+        out = {k: p[k] for k in ("id", "ts", "author", "key", "comment", "status", "decided_ts", "decided_by", "reverted_ts", "reverted_by", "base_rev")}
         out["stale"] = p["status"] == "pending" and store.revision_id(p["key"]) != p["base_rev"]
         proposed = p["content"]
         if out["stale"]:   # a konfig kozben valtozott: az osszefesult eredmeny (vagy a konfliktus) latszik, a jovahagyas ezt hajtja vegre
@@ -679,7 +679,7 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
         return out
 
     @app.get("/api/v1/proposals")
-    def list_proposals(status_: str | None = Query(None, alias="status", pattern="^(pending|approved|rejected)$"),
+    def list_proposals(status_: str | None = Query(None, alias="status", pattern="^(pending|approved|rejected|reverted)$"),
                        limit: int = Query(50, ge=1, le=200), before: int | None = Query(None, ge=1), _: Actor = Depends(read)):
         """Legujabb elol; lapozas: before=<az elozo oldal utolso azonositoja>."""
         return [prop_view(p, with_diff=False) for p in store.proposals(status_, limit, before)]
@@ -731,6 +731,16 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
             fail(e)
         return {"status": "rejected"}
 
+    @app.post("/api/v1/proposals/{pid}/revert")
+    def revert(pid: int, who: Actor = Depends(admin)):
+        """Undo: egy elfogadott javaslat valtoztatasanak visszavonasa; a kesobbi valtoztatasok maradnak. rev: null = mar nem volt ervenyben."""
+        try:
+            rid = store.revert(pid, who.name, validate=runtime.validate_doc)
+        except (StoreError, runtime.DocError) as e:
+            fail(e)
+        rt.changed()
+        return {"status": "reverted", "rev": rid}
+
     # ------------------------------------------------------------ statisztika (VictoriaLogs-bol)
     vol_cache: dict = {}
 
@@ -769,7 +779,8 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
             v = sorted(v)
             return round(v[len(v) // 2], 1) if v else None
         b: list[dict[str, Any]] = [{"start": (start + dt.timedelta(days=i * step)).date().isoformat(), "incidents": 0, "acked": 0, "resolved": 0,
-                                    "bulk": 0, "_a": [], "_r": [], "proposals": 0, "approved": 0, "rejected": 0, "pending": 0} for i in range(n)]
+                                    "bulk": 0, "_a": [], "_r": [], "proposals": 0, "approved": 0, "rejected": 0,
+                                    "reverted": 0, "pending": 0} for i in range(n)]
         try:
             rows = vlogs.vl_query(f"_time:{days + 7}d pipeline:ai kind:incident | fields _time, id | limit 20000", timeout=20)
             runs = vlogs.vl_query(f"_time:{days}d pipeline:ai kind:digest | fields _time, stats | sort by (_time) | limit 1000", timeout=20)
@@ -808,7 +819,7 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
             k = bucket(ts(p["ts"]))
             if 0 <= k < n:
                 b[k]["proposals"] += 1
-                b[k][p["status"] if p["status"] in ("approved", "rejected", "pending") else "pending"] += 1
+                b[k][p["status"] if p["status"] in ("approved", "rejected", "reverted", "pending") else "pending"] += 1
         noise = []
         for r in runs:
             try:
@@ -1043,6 +1054,18 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
         if not rows:
             raise HTTPException(404, "unknown digest or incident id")
         return rows[0]
+
+    @app.get("/api/v1/runs/{rid}/llm-call")
+    def llm_call(rid: str, response: Response, _: Actor = Depends(operator)):
+        """Egy digest / incidens modellhivasa: a pontos system + user prompt es a nyers valasz (a vedelmek elott). Naplosorok vannak benne,
+        ezert a read szerepkor nem latja; PROMPT_KEEP_DAYS napig marad meg."""
+        if not RUN_ID_RX.match(rid):
+            raise HTTPException(422, {"errors": ["the id must be a digest or incident id like incident-2026-11-25T10:30:57Z"]})
+        c = store.llm_call(rid)
+        if c is None:
+            raise HTTPException(404, f"the model call of this run is not stored (older than {core.CFG['PROMPT_KEEP_DAYS']} days, made before this feature, or PROMPT_KEEP_DAYS is 0)")
+        response.headers["Cache-Control"] = "no-store"
+        return c
 
     def changes_of(hd: dict[str, Any]) -> list[dict[str, Any]]:
         """A tarolt incidensfej "Recent changes" listaja (changes.context): [{host, at, containers}]."""

@@ -36,6 +36,8 @@ it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot
 | `POST /test/topology` (read) | `{"text": "...", "content": {...}?}`: the devices found in the text and the topology section the model would get (uses unsaved `content` if given) |
 | `GET /topology/coverage?hours=168` (read) | hosts/containers seen in the logs but not in the topology (`unknown`) and topology hosts/containers not seen in the logs (`silent`); 2 min cache |
 | `GET /incidents?hours=168&state=unresolved\|all\|open\|acknowledged\|resolved` (read) | AI-triaged incidents (from VictoriaLogs) with the console-side state, owner and latest feedback; `occurrences` / `last_occurrence` (recurring alerts folded into the incident, `RECUR_MODE`) and `recurs_of` (an earlier, resolved incident of the same alert) |
+| `POST /proposals/{id}/revert` (admin) | undo an approved proposal: takes back only its own change, later changes stay (`{"status": "reverted", "rev": 12}`; `rev` is `null` if the change was no longer in effect). `409` with the paths if something changed the same item since |
+| `GET /runs/{id}/llm-call` (operator) | the exact system and user prompt and the raw model answer (before the guards) of a digest or incident run; kept for `PROMPT_KEEP_DAYS` days, `404` if not stored |
 | `GET /incidents/{id}` (read) | one incident: grouped alerts, issues, guard notes, timeline (state changes, notes, feedback, recurrences, alerts that joined a common restart: `OUTAGE_MODE`) |
 | `POST /incidents/{id}/state` (operator) | `{"state": "open\|acknowledged\|resolved", "owner"?}` |
 | `POST /incidents/{id}/notes` (operator) | `{"text": "..."}` (secrets are redacted) |

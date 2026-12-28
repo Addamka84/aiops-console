@@ -35,6 +35,7 @@ SPEC: dict[str, dict[str, Any]] = {
     "NOTIFY_MIN_SEVERITY": {"type": "choice", "choices": core.SEVERITIES, "desc": "Incident notifications start from this severity."},
     "NOTIFY_DIGEST": {"type": "choice", "choices": CHOICES_NOTIFY_DIGEST, "desc": "Daily digest notification: always | issues (only if there are issues) | off."},
     "NOTIFY_TIMEOUT": {"type": "int", "min": 1, "max": 30, "desc": "Per-attempt notification timeout (s)."},
+    "PROMPT_KEEP_DAYS": {"type": "int", "min": 0, "max": 90, "desc": "Keep the exact prompt and the raw answer of every digest and incident analysis for this many days (operators and admins can open them). They contain log lines: IP addresses, user names. 0 = do not store, and delete the stored ones."},
     "HEARTBEAT_S": {"type": "int", "min": 0, "max": 3600, "desc": "Heartbeat event interval (s); alert rules watch it. 0 = off."},
     "NOVELTY_MODE": {"type": "choice", "choices": ["off", "report"], "desc": "New-pattern / rate-spike detection: off | report (shown on the Status page and in the digest; no notifications)."},
     "NOVELTY_INTERVAL_MIN": {"type": "int", "min": 5, "max": 240, "desc": "How often new log lines are scanned for new patterns (minutes)."},

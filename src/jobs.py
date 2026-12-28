@@ -59,6 +59,7 @@ class ReplayError(Exception):
 
 # A hatterszal allapotmentese (aiops.service_loop allitja be): az eles munka a VictoriaLogs-iras utan, az ertesites elott hivja (P2/9).
 CHECKPOINT: Callable[[], None] | None = None
+RECORD_CALL: Callable[[dict[str, Any]], None] | None = None   # a modellhivas (prompt + nyers valasz) megorzese: aiops.call_recorder
 
 
 @overload
@@ -289,6 +290,13 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
         # (nincs ujabb modellhivas, nincs dupla incidens); az ertesites legfeljebb megismetlodik (legalabb egyszer kezbesites).
         job["stage"] = "written"
         job["result_id"] = events[0]["id"]      # az outage.py ehhez az incidenshez koti a kesobbi riasztasokat
+        result["id"] = events[0]["id"]
+        if RECORD_CALL is not None:
+            try:
+                RECORD_CALL({"id": events[0]["id"], "kind": job["kind"], "model": result["model"], "endpoint": ep["url"], "system": system, "user": user,
+                             "answer": redact(str(resp["message"]["content"]))})
+            except Exception as e:  # noqa: BLE001 - a megorzes hibaja soha nem rontja el a munkat
+                log(f"storing the model call failed: {type(e).__name__}: {e}", key="llm_call", event="llm.call.store_failed", level="warning", error=type(e).__name__)
         job["notification"] = build_notification(result) if should_notify(result) else None
         if CHECKPOINT is not None:
             CHECKPOINT()

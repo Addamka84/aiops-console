@@ -4,6 +4,22 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.21] - 2026-12-28
+
+### Added
+- **Undo for an approved proposal** (Proposals page, and for 10 seconds in the message after an approval). It takes back only the change of that proposal; later changes stay. The result is a new revision, so it can be rolled back like any other.
+  - If the same item was changed since the approval, nothing is overwritten: the message names the item and points to the History page.
+  - The proposal becomes `reverted`, with who and when. The Supervisor treats it like a rejected one and does not file it again for 30 days. The Trends page counts it separately.
+  - API: `POST /api/v1/proposals/{id}/revert` (admin).
+- **The model call of an analysis can be opened** (closed by default, on the incident and on the last digest): the exact system and user prompt and the raw answer of the model before the guards changed it.
+  - Operators and admins only. The prompt contains log lines, so IP addresses and user names; known secret formats are redacted as before. It is stored only in the console's own database (`/data`, so also in its backups), not in the log store.
+  - New setting `PROMPT_KEEP_DAYS` (0-90, default 30); 0 stores nothing and deletes what is stored.
+  - Runs before this version, calls that got no answer and the Supervisor's own calls are not stored.
+  - API: `GET /api/v1/runs/{id}/llm-call` (operator).
+
+### Changed
+- Database schema 3: two new columns and one new table. The previous version keeps working on the new database.
+
 ## [2.1.0-alpha.20] - 2026-12-28
 
 ### Added

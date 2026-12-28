@@ -70,12 +70,12 @@ function errText(status, data, txt) {
   if (Array.isArray(d)) return d.map((x) => (x.loc ? x.loc.join('.') + ': ' : '') + x.msg).join('\n');
   return 'HTTP ' + status + (txt ? ': ' + txt.slice(0, 200) : '');
 }
-function toast(msg, bad) {
+function toast(msg, bad, action) {        // action: { label, run } = a button in the message (10 s)
   let box = document.getElementById('toast');
   if (!box) { box = h('div', { id: 'toast' }); document.body.append(box); }
-  const t = h('div', { class: bad ? 'bad' : '' }, msg);
+  const t = h('div', { class: bad ? 'bad' : '' }, msg, action ? h('button', { class: 'btn', style: 'margin-left:10px', onclick: () => { t.remove(); action.run(); } }, action.label) : null);
   box.append(t);
-  setTimeout(() => t.remove(), bad ? 7000 : 3500);
+  setTimeout(() => t.remove(), action ? 10000 : bad ? 7000 : 3500);
 }
 function sevBadge(s) { return h('span', { class: 'badge sev-' + (s || 'info') }, s || 'info'); }
 function stateBadge(s) { return h('span', { class: 'badge b-' + s }, s); }
@@ -219,6 +219,26 @@ function issueList(issues) {
         i.cause_quote ? [h('dt', {}, 'Cause line'), h('dd', {}, h('code', {}, i.cause_quote))] : null,
         h('dt', {}, 'Suggested action'), h('dd', {}, i.suggested_action || '-')))));
 }
+// The exact prompt and the raw answer of one run (GET /runs/{id}/llm-call): closed by default, loaded when opened, operators and admins only.
+function copyText(text) {             // navigator.clipboard needs https; the console usually runs on plain http in the LAN
+  const ta = h('textarea', { style: 'position:fixed;top:0;opacity:0' }); ta.value = text; document.body.append(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  ta.remove(); toast(ok ? 'Copied.' : 'Copying failed: select the text by hand.', !ok);
+}
+function llmCallEl(id) {
+  if (!id || !canOperate()) return null;
+  const body = h('div', { class: 'muted small' }, 'Loading...');
+  const det = h('details', { ontoggle: async () => {
+    if (!det.open || det.dataset.loaded) return; det.dataset.loaded = '1';
+    try {
+      const c = await api('GET', '/api/v1/runs/' + encodeURIComponent(id) + '/llm-call');
+      const part = (title, text, open) => h('details', { open: !!open }, h('summary', { class: 'small' }, title + ' (' + text.length + ' characters)'), h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => copyText(text) }, 'Copy')), h('pre', { class: 'diff', style: 'white-space:pre-wrap' }, text));
+      body.replaceChildren(h('p', { class: 'muted small' }, c.model + ' · ' + c.endpoint + ' · stored ' + fmtTime(c.ts) + '. The raw answer is what the model wrote before the guards changed it. Contains log lines: check before sharing.'),
+        part('System prompt', c.system), part('User prompt (alert, log lines, measurements)', c.user), part('Raw answer', c.answer, true));
+    } catch (e) { body.textContent = e.message; delete det.dataset.loaded; }
+  } }, h('summary', { class: 'small' }, 'Model call (prompt and raw answer)'), body);
+  return det;
+}
 function resultCard(title, r) {
   if (!r) return h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, title), h('p', { class: 'muted' }, 'Nothing yet.'));
   return h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, title),
@@ -227,7 +247,7 @@ function resultCard(title, r) {
       r.correlation.root ? ' · root hypothesis: ' + r.correlation.root + ' (confidence ' + r.correlation.confidence + ')' : '',
       r.correlation.suspected_dependency ? ' · suspected shared dependency: ' + r.correlation.suspected_dependency.ci : '',
       r.ungrounded_hosts ? ' · ' + r.ungrounded_hosts + ' invented name(s) removed from the model output' : '') : null,
-    h('p', {}, r.summary || ''), issueList(r.issues));
+    h('p', {}, r.summary || ''), issueList(r.issues), llmCallEl(r.id));
 }
 // ---------------------------------------------------------------- incidents (list, timeline, state, notes, feedback)
 S.inc = { hours: 168, state: 'unresolved', list: null, quality: null, sel: null, detail: null, error: '', note: '', owner: '',
@@ -390,7 +410,7 @@ function incDetailEl(d) {
     d.changes && d.changes.length ? [h('h3', {}, 'Recent changes'), h('p', { class: 'muted small' }, 'Changes before the alert as the model saw them: recreated containers (a stack update or redeploy), Home Assistant app/Core updates and restarts.'),
       h('ul', { class: 'small' }, d.changes.map((c) => h('li', {}, fmtTime(c.at) + ' · ' + c.host + ': ' + (c.containers || []).join(', '))))] : null,
     h('h3', {}, 'Timeline'), incTimeline(d),
-    actions);
+    llmCallEl(d.id), actions);
 }
 // Incident trend: per day (per hour in the 24 h view) stacked by severity, the hosts touched most, and how fast incidents get resolved.
 const INC_SEVS = ['critical', 'high', 'medium', 'low', 'info'];
@@ -1405,7 +1425,8 @@ async function pageProposals() {
     const q = [force ? 'force=true' : '', enable ? 'enable=true' : ''].filter(Boolean).join('&');
     try {
       const r = await api('POST', '/api/v1/proposals/' + id + '/' + what + (q ? '?' + q : ''));
-      toast('Proposal #' + id + ' ' + what + 'd.' + (r && r.enabled && r.enabled.length ? ' Enabled: ' + r.enabled.join(', ') + '.' : '') + (r && r.enable_error ? ' Could not enable: ' + r.enable_error : ''), !!(r && r.enable_error));
+      toast('Proposal #' + id + ' ' + ({ approve: 'approved', reject: 'rejected', revert: 'undone' })[what] + (what === 'revert' && !r.rev ? ' (its change was no longer in effect)' : '') + '.' + (r && r.enabled && r.enabled.length ? ' Enabled: ' + r.enabled.join(', ') + '.' : '') + (r && r.enable_error ? ' Could not enable: ' + r.enable_error : ''), !!(r && r.enable_error),
+        what === 'approve' ? { label: 'Undo', run: () => decide(id, 'revert') } : null);
       S.draft = null; render();
     } catch (e) { toast(e.message, true); }
   };
@@ -1422,16 +1443,18 @@ async function pageProposals() {
       h('div', { class: 'row' }, h('strong', {}, '#' + p.id), h('span', { class: 'badge b-unknown' }, p.key), stateBadge(p.status),
         p.attention && p.attention.length ? h('span', { class: 'badge b-stale', title: 'The rule text touches security or availability keywords. Open the impact view and read the covered lines before approving. This is a flag, not a verdict.' }, 'check carefully: ' + p.attention.join(', ')) : null,
         p.stale ? h('span', { class: 'badge b-stale', title: p.merge === 'clean' ? 'The configuration changed after this proposal was made; approving merges it onto the newer revision' : 'The configuration changed in the same place: ' + (p.conflicts || []).join(', ') }, p.merge === 'clean' ? 'will merge' : 'conflict') : null,
-        h('span', { class: 'muted small' }, p.author + ' · ' + fmtTime(p.ts) + (p.decided_by ? ' · ' + p.status + ' by ' + p.decided_by : ''))),
+        h('span', { class: 'muted small' }, p.author + ' · ' + fmtTime(p.ts) + (p.decided_by ? ' · ' + (p.status === 'reverted' ? 'approved' : p.status) + ' by ' + p.decided_by : '') + (p.reverted_by ? ' · undone by ' + p.reverted_by + ' ' + fmtTime(p.reverted_ts) : ''))),
       h('p', {}, p.comment), det,
       p.status === 'pending' && isAdmin() ? h('div', { class: 'row', style: 'margin-top:8px' },
         h('button', { class: 'btn primary', disabled: p.stale && p.merge !== 'clean', onclick: () => decide(p.id, 'approve', false, enBox && enBox.checked) }, p.stale && p.merge === 'clean' ? 'Approve (merge)' : 'Approve'),
         enBox ? h('label', { class: 'small', title: 'Drafts arrive disabled. Tick to switch the newly added item(s) on in the same step (a second revision, easy to roll back).' }, enBox, ' enable the new rule') : null,
         p.stale && p.merge !== 'clean' ? h('button', { class: 'btn', onclick: () => confirm('Conflicting changes in ' + (p.conflicts || []).join(', ') + '. Apply the proposal as written? This overwrites the newer changes there.') && decide(p.id, 'approve', true) }, 'Approve anyway (overwrite)') : null,
-        h('button', { class: 'btn danger', onclick: () => decide(p.id, 'reject') }, 'Reject')) : null);
+        h('button', { class: 'btn danger', onclick: () => decide(p.id, 'reject') }, 'Reject')) : null,
+      p.status === 'approved' && isAdmin() ? h('div', { class: 'row', style: 'margin-top:8px' },
+        h('button', { class: 'btn', title: 'Takes back only the change of this proposal; later changes stay. It becomes a new revision (History page).', onclick: () => decide(p.id, 'revert') }, 'Undo')) : null);
   };
   const sel = h('select', { 'aria-label': 'Filter by state', onchange: () => { S.propFilter = sel.value; render(); } },
-    ['all', 'pending', 'approved', 'rejected'].map((v) => h('option', { value: v, selected: v === filter }, v === 'all' ? 'All states' : v + (v === 'pending' ? ' (' + S.proposalsPending + ')' : ''))));
+    ['all', 'pending', 'approved', 'rejected', 'reverted'].map((v) => h('option', { value: v, selected: v === filter }, v === 'all' ? 'All states' : v + (v === 'pending' ? ' (' + S.proposalsPending + ')' : ''))));
   const draw = () => renderShell([h('div', { class: 'row' }, h('h2', { class: 'grow', style: 'margin:0' }, 'Proposals'), sel),
     !isAdmin() ? h('div', { class: 'note' }, 'You are signed in with a read token: you can create proposals, an admin approves them.') : null,
     all.length ? all.map(card) : h('p', { class: 'muted' }, filter === 'all' ? 'No proposals yet.' : 'No ' + filter + ' proposals.'),
@@ -1548,7 +1571,8 @@ async function pageTrends() {
   try { j = await api('GET', '/api/v1/stats/trends?days=' + st.days); } catch (e) { renderShell([h('h2', {}, 'Trends'), h('div', { class: 'err' }, e.message)]); return; }
   const t = j.totals, labels = j.buckets.map((b) => bucketLabel(b.start, j.bucket));
   const nz = j.noise.reduce((a, r) => { for (const k of Object.keys(r)) if (k !== 'time') a[k] = (a[k] || 0) + r[k]; return a; }, {});
-  const props = j.buckets.reduce((a, b) => { for (const k of ['proposals', 'approved', 'rejected', 'pending']) a[k] += b[k]; return a; }, { proposals: 0, approved: 0, rejected: 0, pending: 0 });
+  const props = j.buckets.reduce((a, b) => { for (const k of ['proposals', 'approved', 'rejected', 'reverted', 'pending']) a[k] += b[k]; return a; }, { proposals: 0, approved: 0, rejected: 0, reverted: 0, pending: 0 });
+  const decided = props.approved + props.rejected + props.reverted;
   const tile = (big, label) => h('div', { class: 'stat' }, h('div', { class: 'big' }, big), h('div', { class: 'small muted' }, label));
   const nrows = j.noise.map((r) => ({ label: new Date(r.time).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }),
     values: { noise: r.noise_lines, known: r.known_lines + r.snoozed_lines, kept: r.kept_lines, rest: Math.max(0, r.candidate_lines - r.noise_lines - r.known_lines - r.snoozed_lines - r.kept_lines) } }));
@@ -1582,9 +1606,9 @@ async function pageTrends() {
     h('div', { class: 'panel' }, h('h3', { style: 'margin-top:0' }, 'Configuration proposals'),
       h('div', { class: 'stats', style: 'margin-bottom:10px' },
         tile(props.proposals, 'proposals in the period'),
-        tile(pct(props.approved, props.approved + props.rejected), 'accepted of the decided ones (' + props.approved + ' / ' + (props.approved + props.rejected) + ')'),
+        tile(pct(props.approved, decided), 'accepted of the decided ones (' + props.approved + ' / ' + decided + (props.reverted ? ', ' + props.reverted + ' undone' : '') + ')'),
         tile(props.pending, 'waiting for a decision')),
-      stackChart(j.buckets.map((b, i) => ({ label: labels[i], values: b })), [['approved', 'approved', 'c2'], ['rejected', 'rejected', 'c3'], ['pending', 'pending', 'c5']],
+      stackChart(j.buckets.map((b, i) => ({ label: labels[i], values: b })), [['approved', 'approved', 'c2'], ['rejected', 'rejected', 'c3'], ['reverted', 'undone', 'c4'], ['pending', 'pending', 'c5']],
         'Proposals per ' + j.bucket + ' by decision'),
       h('p', { class: 'muted small' }, 'By the day the proposal was made, from the Supervisor and from people. A low acceptance rate means the proposals need work.')),
   ]);

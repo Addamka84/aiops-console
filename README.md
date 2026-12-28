@@ -95,14 +95,14 @@ Open `http://<host>:8095/` and sign in with a token (kept for the browser tab on
 | Page | What it does |
 |---|---|
 | Status | LLM endpoints, queue, next digest; new patterns and rate spikes; what the last check reviewed; log volume; last digest / incident |
-| Incidents | incident list and worksheet: state, owner, notes, feedback, quality ratios |
+| Incidents | incident list and worksheet: state, owner, notes, feedback, quality ratios; the exact prompt and raw model answer (operator) |
 | Noise & known issues | noise regexes, known issues, snoozes; **Run test** replays unsaved edits against the live logs |
 | Topology | devices and dependencies; "what the model would get" for any text; coverage against the logs |
 | Alert rules | vmalert rules with backtest, preview and sync state |
 | Severity & ingest | severity scale and field mapping per tool; the never-suppress list |
 | Maintenance | maintenance windows (optionally with dependent devices) |
 | Settings | all editable settings with their defaults |
-| Supervisor, Replay & compare, Proposals | supervisor reports; replay a stored incident or digest; proposals with diff |
+| Supervisor, Replay & compare, Proposals | supervisor reports; replay a stored incident or digest; proposals with diff, approval and undo |
 | History | revisions with diff and rollback; audit log |
 
 The UI is static files (no build step, no external resources, strict CSP). API: [docs/api.md](docs/api.md) and `http://<host>:8095/docs`.
