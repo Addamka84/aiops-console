@@ -42,7 +42,7 @@ From the [demo environment](demo/README.md): synthetic events, the deterministic
 ## Design principles
 - **LLMs are poor at suppression, so it is done in code.** Regexes remove known noise before the model sees the logs; acknowledged problems are dropped from its output. An alert whose lines are all noise is skipped without a model call.
 - **The model gets facts, not tools.** The code selects the relevant devices and dependencies and passes them as text; a cause may be claimed only along a dependency path in the input.
-- **Every model claim is checked.** Hosts not in the input are removed, a quoted cause is checked against the logs and labelled, severity is capped by the evidence and the alert rule.
+- **Every model claim is checked.** Hosts not in the input are removed, a quoted cause must be in the log evidence of an affected or related device and is labelled (this does not prove the cause), severity is capped by the evidence and the alert rule.
 - **Config is data, not code.** Noise rules, known issues, topology, alert rules and settings live in a versioned store, take effect immediately and can be rolled back. Secrets stay in environment variables.
 - **Show what was reviewed.** Every run records how many lines it saw, how many each filter removed and what reached the model.
 - **The model endpoint may be off** (e.g. a gaming PC): short probes, per-endpoint back-off, a queue with TTLs.

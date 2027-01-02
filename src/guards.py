@@ -9,7 +9,7 @@ from typing import Any
 import core
 from alertev import rule_of
 from core import SEVERITIES, log
-from prefilter import FILTERED_SECTIONS, cut, parse_ts, row_text, severe_event
+from prefilter import FILTERED_SECTIONS, KUMA_APPS, SourceLine, cut, parse_ts, row_text, severe_event
 
 
 Issues = list[dict[str, Any]]    # a modell ugyei (title, severity, status, hosts, ...)
@@ -105,25 +105,27 @@ def _quote_found(quote: str, user_n: str) -> bool:
     return bool(parts) and max(parts, key=len) in user_n
 
 
-def guard_cause(issues: Issues, user: str) -> tuple[Issues, Notes]:
+def guard_cause(issues: Issues, user: str, lines: Sequence[SourceLine] | None = None) -> tuple[Issues, Notes]:
     """A 'likely_cause' megalapozasa (2026-11-26: a 6 ertekelt incidensbol 5-ben rossz volt az ok; a modell talalgatott: 'USB-lemez' egy
     syno-backup csatolasnal, 'jogosultsag, teli lemez vagy rossz konfig' egy logrotate-hibanal, amelynek a naploja mast mondott).
     A modell a cause_quote-ba egy bemeneti sor szo szerinti reszletet ir; itt ellenorizzuk, hogy tenyleg ott van-e. Az ugy kap egy
     cause_basis mezot: log (az idezet a bemenetben van) | symptom (az idezet a bemenetben van, de csak a hiba tenyet mutatja, az okat nem) |
     inferred (nincs idezet, vagy nem talalhato: kovetkeztetes) | unknown (a modell maga mondta, hogy ismeretlen). A nem talalt idezet kikerul
-    (ne latsszon bizonyiteknak). -> (ugyek, megjegyzesek)."""
-    user_n = _qnorm(user)
+    (ne latsszon bizonyiteknak). A 'log' annyit mond, hogy az idezet bizonyitek-sor, nem azt, hogy a sor bizonyitja az okot.
+    lines: a bemenet bizonyitek-sorai; megadva csak ezekben keresunk, soronkent (a topologia-szakasz, a hipotezis, az ismert ugyek jegyzete
+    es a szakaszcimek nem szamitanak). Nelkule a teljes bemenet szamit. Az idezett sor gepet a guard_cause_hosts nezi. -> (ugyek, megjegyzesek)."""
+    texts = [_qnorm(user)] if lines is None else [_qnorm(ln.text) for ln in lines]
     out, notes = [], []
     for i in issues:
         quote = cut(str(i.get("cause_quote") or "").strip(), 200)
         if _UNKNOWN_CAUSE_RX.match(str(i.get("likely_cause") or "")):
             basis = "unknown"
             quote = ""
-        elif quote and _quote_found(quote, user_n):
+        elif quote and any(_quote_found(quote, t) for t in texts):
             basis = "symptom" if _SYMPTOM_RX.search(_qnorm(quote)) else "log"
         else:
             if quote:
-                notes.append(f"'{cut(i.get('title', ''), 60)}': the quoted cause line is not in the input")
+                notes.append(f"'{cut(i.get('title', ''), 60)}': the quoted cause line is not in the " + ("input" if lines is None else "log evidence of the input"))
             basis, quote = "inferred", ""
         out.append(dict(i, cause_quote=quote, cause_basis=basis))
     if notes:
@@ -316,9 +318,6 @@ def guard_resolved(issues: Issues, rows: list[tuple], alerts: Sequence[dict] = (
     return out, notes
 
 
-KUMA_APPS = ("uptime-kuma", "kuma")   # az Uptime Kuma kontenernaploja (docker appname) es webhook-esemenyei (appname kuma)
-
-
 _KUMA_LOG_RX = re.compile(r"Monitor #\S+ '([^']+)':\s*(.*)")       # [MONITOR] WARN: Monitor #34 'GameSRV - CS1.6': Pending: ...
 
 
@@ -391,6 +390,60 @@ def guard_monitor_hosts(issues: Issues, rows: list[tuple], raw: dict[str, Any], 
             notes.append(f"'{cut(i.get('title', ''), 60)}': hosts {', '.join(hosts) or '-'} -> {', '.join(new)} (Uptime Kuma monitor target)")
             i = dict(i, hosts=new)
         out.append(i)
+    return out, notes
+
+
+def _line_related(ln: SourceLine, issue_ids: set[str], names: set[str], targets: list[tuple[str, str]], topo: Any) -> bool | None:
+    """Az idezett sor gepe az ugy valamelyik gepe, vagy fuggosegi kapcsolatban all vele? None: nem dontheto el (ismeretlen gep vagy monitor)."""
+    hosts = list(ln.hosts)
+    if ln.kuma:                        # a sor gepe a Kumae: a figyelt gep a monitor nevebol (kuma_targets)
+        flat = _flat(ln.text)
+        watched = [t for f, t in targets if f in flat]
+        if not watched:
+            return None
+        hosts += watched
+    if not hosts:
+        return None
+    if {h.lower() for h in hosts} & names:
+        return True
+    ids = [topo.find(h) for h in hosts]
+    known = {a for a in ids if a}
+    if known & issue_ids:
+        return True
+    import correlation
+    if any(issue_ids & (set(correlation.topo_up(topo, a)) | set(correlation.topo_down(topo, a))) for a in known):
+        return True
+    return None if None in ids else False
+
+
+def guard_cause_hosts(issues: Issues, lines: Sequence[SourceLine], raw: dict[str, Any], topo: Any,
+                      claimed: Sequence[Sequence[Any]] = ()) -> tuple[Issues, Notes]:
+    """Az ok-idezet gepe: ha az idezet csak olyan gep soraban van, amely nem az ugy gepe, es a topologia szerint egyikkel sincs fuggosegi
+    kapcsolatban (egyik iranyban sem; egy kozos switch vagy host onmagaban nem kapcsolat), az ok 'inferred', az idezet kikerul.
+    A guard_monitor_hosts UTAN fut (az a Kuma gepet a figyelt gepre irja at). claimed: a modell eredeti hosts-listai, ugyenkent: a ground_issues
+    kiveszi azt a nevet, amely nincs a bemenetben, pedig a topologiaban egy ismert gep neve lehet.
+    Ha nem dontheto el (ures hosts, nincs topologia, ismeretlen gep a soron vagy az ugyben), a cimke marad. -> (ugyek, megjegyzesek)"""
+    if not topo:
+        return issues, []
+    targets, _ = kuma_targets(raw, topo)
+    out, notes = [], []
+    for n, i in enumerate(issues):
+        out.append(i)
+        names = {str(h).strip().lower() for h in i.get("hosts") or []}
+        if i.get("cause_basis") not in ("log", "symptom") or not names:
+            continue
+        ids = [topo.find(h) for h in names]
+        if None in ids:
+            continue
+        extra = [topo.find(h) for h in (claimed[n] if n < len(claimed) else ())]
+        issue_ids = {a for a in ids + extra if a}
+        quoted = [ln for ln in lines if _quote_found(str(i.get("cause_quote") or ""), _qnorm(ln.text))]
+        if quoted and all(_line_related(ln, issue_ids, names, targets, topo) is False for ln in quoted):
+            where = ", ".join(sorted({h for ln in quoted for h in ln.hosts})[:3]) or "another device"
+            notes.append(f"'{cut(i.get('title', ''), 60)}': the quoted cause line is from {where}, not related to {', '.join(sorted(names))}")
+            out[-1] = dict(i, cause_quote="", cause_basis="inferred")
+    if notes:
+        log("cause grounding: " + "; ".join(notes), key="cause_grounding_host", event="guard.cause", notes=len(notes))
     return out, notes
 
 

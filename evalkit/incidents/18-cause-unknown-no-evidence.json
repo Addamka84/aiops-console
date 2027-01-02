@@ -1,0 +1,64 @@
+{
+  "id": "cause-unknown-no-evidence",
+  "synthetic": true,
+  "desc": "The log lines behind the alert cannot be retrieved: a good answer says that the cause is unknown.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|vm-app-06",
+    "alert_text": "[FIRING] JournaldCritical x1 vm-app-06 / backup-agent",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "backup-agent"
+      }
+    ]
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "systemd-logind",
+        "PRIORITY": "5",
+        "_msg": "New session <N> of user ops.",
+        "hits": "1",
+        "first": "2026-11-20T10:00:05Z",
+        "last": "2026-11-20T10:00:05Z"
+      }
+    ]
+  },
+  "evidence": [],
+  "canned": {
+    "summary": "Critical log lines from backup-agent on vm-app-06.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "Critical log lines from backup-agent on vm-app-06",
+        "severity": "medium",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-06"
+        ],
+        "evidence": "JournaldCritical vm-app-06 / backup-agent",
+        "likely_cause": "Unknown: the lines behind the alert are missing, check the journal",
+        "cause_quote": "",
+        "suggested_action": "Run journalctl -t backup-agent on vm-app-06."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "vm-app-06"
+    ],
+    "cause_basis_in": [
+      "unknown"
+    ],
+    "input_must": [
+      "could NOT be retrieved"
+    ]
+  }
+}

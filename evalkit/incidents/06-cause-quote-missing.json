@@ -58,8 +58,18 @@
       }
     ]
   },
-  "expect": {},
+  "expect": {
+    "hosts": [
+      "vm-app-06"
+    ],
+    "max": "medium",
+    "must": "(?i)permission",
+    "cause_basis_in": [
+      "log"
+    ]
+  },
   "canned_expect": {
+    "must": "(?i)logrotate",
     "cause_basis_in": [
       "inferred"
     ]

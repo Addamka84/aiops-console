@@ -1,0 +1,78 @@
+{
+  "id": "cause-known-exit-code",
+  "synthetic": true,
+  "desc": "Control for cause-unknown-exit-code: the same failure together with the line that states the reason. An answer that always says 'Unknown' fails here.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|vm-app-06",
+    "alert_text": "[FIRING] JournaldCritical x1 vm-app-06 / systemd",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "systemd"
+      }
+    ]
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "systemd",
+        "PRIORITY": "3",
+        "_msg": "backup-run.service: Failed with result 'exit-code'.",
+        "hits": "1",
+        "first": "2026-11-20T10:00:05Z",
+        "last": "2026-11-20T10:00:05Z"
+      },
+      {
+        "_HOSTNAME": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "backup-run",
+        "PRIORITY": "3",
+        "_msg": "error: cannot write /mnt/backup/daily.tar: No space left on device",
+        "hits": "1",
+        "first": "2026-11-20T10:00:04Z",
+        "last": "2026-11-20T10:00:04Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "vm-app-06",
+      "ident": "systemd",
+      "msg": "backup-run.service: Failed with result 'exit-code'.",
+      "hits": 1,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "backup-run failed on vm-app-06.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "backup-run failed on vm-app-06",
+        "severity": "medium",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-06"
+        ],
+        "evidence": "backup-run: error: cannot write /mnt/backup/daily.tar: No space left on device",
+        "likely_cause": "The backup target is full",
+        "cause_quote": "cannot write /mnt/backup/daily.tar: No space left on device",
+        "suggested_action": "Free up space on /mnt/backup."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "vm-app-06"
+    ],
+    "cause_basis_in": [
+      "log"
+    ]
+  }
+}

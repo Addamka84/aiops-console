@@ -4,8 +4,8 @@ A tesztek a gyujtest itt cserelik (prefilter.collect)."""
 import datetime as dt
 import json
 import re
-from collections.abc import Callable, Iterable
-from typing import Any
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, NamedTuple
 
 import core
 import vlogs
@@ -14,6 +14,32 @@ from knownrules import UNTIL_FMT
 
 Row = dict[str, Any]                 # egy VictoriaLogs-eredmenysor
 Raw = dict[str, list[Row]]           # a collect() kimenete (szakasz -> sorok)
+
+
+KUMA_APPS = ("uptime-kuma", "kuma")   # az Uptime Kuma kontenernaploja (docker appname) es webhook-esemenyei (appname kuma)
+
+
+class SourceLine(NamedTuple):
+    """A modell bemenetenek egy bizonyitek-sora (naplominta, esemeny, metrika, valtozas), ahogy a modell megkapja, es a gepe(i). Az ok-idezetet
+    csak ezekben keressuk (guards.guard_cause): a szakaszcim, a topologia, a hipotezis es az ismert ugyek jegyzete nem bizonyitek."""
+    text: str
+    hosts: tuple[str, ...] = ()      # ures: a sor gepe nem ismert
+    kuma: bool = False               # Uptime Kuma sora: a figyelt gepet a monitor neve adja, nem a 'hosts'
+
+
+def tag_lines(section: Sequence[str], hosts: Iterable[Iterable[str]]) -> list[SourceLine]:
+    """Egy kesz szakasz (fejlec + gepenkent egy sor) bizonyitek-sorai; a fejlec kimarad."""
+    return [SourceLine(t, tuple(h)) for t, h in zip(section[1:], hosts)]
+
+
+def piped_lines(lines: Iterable[str]) -> list[SourceLine]:
+    """A 'host | azonosito | ...' alaku, sajat kodbol keszult sorok bizonyitek-sorai; a fejlec es a '(+N more)' sor kimarad."""
+    out = []
+    for t in lines:
+        p = [x.strip() for x in t.split("|", 2)]
+        if len(p) == 3 and not t.startswith("=="):
+            out.append(SourceLine(t, (p[0],) if p[0] else (), p[1].lower() in KUMA_APPS))
+    return out
 
 
 def cut(s: Any, n: int) -> str:
@@ -447,8 +473,10 @@ def _int(v: Any) -> int:
         return 0
 
 
-def build_input(known: Any, t_from: dt.datetime, t_to: dt.datetime, extra_lines: list[str] | None = None, raw: Raw | None = None) -> str:
-    """A modell bemenete egy idoablakra (a build-cases.ps1 megfeleloje)."""
+def build_input(known: Any, t_from: dt.datetime, t_to: dt.datetime, extra_lines: list[str] | None = None, raw: Raw | None = None,
+                lines: list[SourceLine] | None = None) -> str:
+    """A modell bemenete egy idoablakra (a build-cases.ps1 megfeleloje). lines: ha meg van adva, ide kerulnek a szakaszok bizonyitek-sorai
+    (az extra_lines sorait a hivo adja hozza, mert o tudja, melyik mibol keszult)."""
     raw = raw or collect(t_from, t_to)
     a, b, c, e, d = raw["a"], raw["b"], raw["c"], raw["e"], raw["d"]
 
@@ -480,24 +508,31 @@ def build_input(known: Any, t_from: dt.datetime, t_to: dt.datetime, extra_lines:
     out = [f"WINDOW: {iso(t_from)} .. {iso(t_to)} (UTC)"]
     # A Docker-szakasz ELOL van: a leggyakrabban ott van az aktualis, ismetlodo hiba (a modell az elejen levo szakaszokra jobban figyel)
     out.append("== Docker containers, error-like log lines (per container: total, top message patterns):")
-    out.extend(docker_section(d, t_to=t_to))
+    src: list[SourceLine] = []
+
+    def add(text: str, host: Any, kuma: bool = False) -> None:
+        out.append(text)
+        src.append(SourceLine(text, (str(host),) if host else (), kuma))
+    docker = docker_section(d, t_to=t_to)
+    out.extend(docker)
+    src.extend(piped_lines(docker))
 
     def tm(x: Row) -> str:
         s = timing(x.get("first"), x.get("last"), t_to)
         return f" ({s})" if s else ""
     out.append("== Syslog sources (HA, NAS, APs), notice+ (message pattern, count, timing):")
     for x in a:
-        out.append(f"{x.get('host')} | {x.get('appname')} | {x.get('severity')} | {x.get('hits')}x{tm(x)} | {cut(x.get('_msg', ''), 160)}")
+        add(f"{x.get('host')} | {x.get('appname')} | {x.get('severity')} | {x.get('hits')}x{tm(x)} | {cut(x.get('_msg', ''), 160)}", x.get("host"))
     out.append("== Journald hosts, PRIORITY<=5:")
     for x in b:
-        out.append(f"{x.get('_HOSTNAME')} | {x.get('SYSLOG_IDENTIFIER')} | {x.get('hits')}x{tm(x)} | {cut(x.get('_msg', ''), 160)}")
+        add(f"{x.get('_HOSTNAME')} | {x.get('SYSLOG_IDENTIFIER')} | {x.get('hits')}x{tm(x)} | {cut(x.get('_msg', ''), 160)}", x.get("_HOSTNAME"))
     out.append("== Kuma and alert events:")
     for x in c:
         tag = "[informational] " if informational(x) else ""
-        out.append(f"{str(x.get('_time', ''))[:19]} | {x.get('appname')} | {tag}{cut(x.get('_msg', ''), 140)}")
+        add(f"{str(x.get('_time', ''))[:19]} | {x.get('appname')} | {tag}{cut(x.get('_msg', ''), 140)}", None, str(x.get("appname", "")).lower() in KUMA_APPS)
     out.append("== Kernel boots (reboots):")
     for x in e:
-        out.append(f"{x.get('_HOSTNAME')}: {x.get('hits')}x")
+        add(f"{x.get('_HOSTNAME')}: {x.get('hits')}x", x.get("_HOSTNAME"))
     out.append(f"== Pre-filter: {supp_patterns} known-harmless message patterns ({supp_lines} lines) were removed.")
     if known_hit:
         out.append("== Known issues present (already acknowledged, do NOT report):")
@@ -512,4 +547,6 @@ def build_input(known: Any, t_from: dt.datetime, t_to: dt.datetime, extra_lines:
         out.extend(topo.section(topo.match(texts, limit=8)))
     if extra_lines:
         out.extend(extra_lines)
+    if lines is not None:
+        lines.extend(src)
     return "\n".join(out) + "\n"

@@ -42,7 +42,7 @@ it opens only `GET /metrics` (for a scraper), so the scraper's credential cannot
 | `POST /incidents/{id}/state` (operator) | `{"state": "open\|acknowledged\|resolved", "owner"?}` |
 | `POST /incidents/{id}/notes` (operator) | `{"text": "..."}` (secrets are redacted) |
 | `POST /incidents/{id}/feedback` (operator) | `{"root_cause": "correct\|wrong\|unsure\|n/a", "severity": "right\|too_high\|too_low", "grouping": "right\|should_split\|should_merge\|n/a", "comment"?}`; the latest one counts |
-| `GET /incidents/quality?days=30` (read) | triage quality from the feedback: root cause correct, severity right, grouping right (rated / good / rate) |
+| `GET /incidents/quality?days=30` (read) | triage quality from the feedback: root cause correct, severity right, grouping right (rated / good / rate); `root_cause_by_basis`: root cause correct per cause label (`log`, `symptom`, `inferred`, `unknown`, `none` = no label) of the incident's first issue |
 | `GET /maintenance` (read) | maintenance windows with state (active / upcoming / ended) and the devices each one actually covers |
 | `POST /maintenance` (operator) | `{"targets": ["device"], "hours": 2, "start"?: "...Z", "include_dependents": true, "note"?}`: start a window (default: now). A read token proposes the `maintenance` document via `POST /proposals` |
 | `POST /maintenance/{id}/end` (operator) | end an active window now, or cancel an upcoming one |

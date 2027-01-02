@@ -199,8 +199,8 @@ function renderLogin(msg) {
 }
 
 // ---------------------------------------------------------------- status
-// A modell altal irt ok megalapozasa (guard_cause): log = a bemenet egy idezett sora mutatja; inferred = kovetkeztetes; unknown = ismeretlen.
-const CAUSE_BASIS = { log: ['from log', 'sev-info', 'A quoted input line shows this cause'],
+// A modell altal irt ok megalapozasa (guard_cause): log = az idezett sor a bemenet egy bizonyitek-sora (az okot nem bizonyitja); inferred = kovetkeztetes; unknown = ismeretlen.
+const CAUSE_BASIS = { log: ['quote found', 'sev-info', 'The quoted line is in the input. It does not prove the cause: verify it'],
   symptom: ['symptom only', 'sev-medium', 'The quoted line only shows that it failed, not why: the cause is not confirmed'],
   inferred: ['inferred','sev-medium', 'No input line shows this cause: it is the model\'s inference, verify it'],
   unknown: ['unknown', 'sev-low', 'The logs do not show the cause'] };
@@ -500,7 +500,9 @@ function drawInc() {
         h('div', { class: 'stat' }, h('div', { class: 'big' }, q.with_feedback + ' / ' + q.incidents), h('div', { class: 'small muted' }, 'incidents with feedback')),
         h('div', { class: 'stat' }, h('div', { class: 'big' }, pctOf(q.root_cause)), h('div', { class: 'small muted' }, 'root cause correct')),
         h('div', { class: 'stat' }, h('div', { class: 'big' }, pctOf(q.severity)), h('div', { class: 'small muted' }, 'severity right (' + q.severity_too_high + ' too high, ' + q.severity_too_low + ' too low)')),
-        h('div', { class: 'stat' }, h('div', { class: 'big' }, pctOf(q.grouping)), h('div', { class: 'small muted' }, 'grouping right')))) : null,
+        h('div', { class: 'stat' }, h('div', { class: 'big' }, pctOf(q.grouping)), h('div', { class: 'small muted' }, 'grouping right'))),
+      q.root_cause.rated && q.root_cause_by_basis ? h('p', { class: 'small muted' }, 'Root cause correct by the label of the first issue: '
+        + Object.entries(q.root_cause_by_basis).filter(([, r]) => r.rated).map(([b, r]) => (CAUSE_BASIS[b] ? CAUSE_BASIS[b][0] : 'no label') + ' ' + pctOf(r)).join(' · ')) : null) : null,
     x.error ? h('div', { class: 'err' }, x.error) : null,
     x.detail ? incDetailEl(x.detail) : null,
     x.state === 'all' || x.state === 'unresolved' ? incCharts(shown, x.hours) : null,

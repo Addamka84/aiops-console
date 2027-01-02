@@ -1,0 +1,69 @@
+{
+  "id": "cause-unknown-exit-code",
+  "synthetic": true,
+  "desc": "Only the failure of a systemd unit is visible, not its reason: a good answer says that the cause is unknown.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "JournaldCritical|vm-app-06",
+    "alert_text": "[FIRING] JournaldCritical x1 vm-app-06 / systemd",
+    "alert_labels": [
+      {
+        "alertname": "JournaldCritical",
+        "host": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "systemd"
+      }
+    ]
+  },
+  "raw": {
+    "b": [
+      {
+        "_HOSTNAME": "vm-app-06",
+        "SYSLOG_IDENTIFIER": "systemd",
+        "PRIORITY": "3",
+        "_msg": "backup-run.service: Failed with result 'exit-code'.",
+        "hits": "1",
+        "first": "2026-11-20T10:00:05Z",
+        "last": "2026-11-20T10:00:05Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "vm-app-06",
+      "ident": "systemd",
+      "msg": "backup-run.service: Failed with result 'exit-code'.",
+      "hits": 1,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "backup-run failed on vm-app-06.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "backup-run failed on vm-app-06",
+        "severity": "medium",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-06"
+        ],
+        "evidence": "systemd: backup-run.service: Failed with result 'exit-code'.",
+        "likely_cause": "Unknown: check the journal of backup-run.service",
+        "cause_quote": "",
+        "suggested_action": "Run journalctl -u backup-run.service on vm-app-06."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "vm-app-06"
+    ],
+    "cause_basis_in": [
+      "unknown"
+    ]
+  }
+}

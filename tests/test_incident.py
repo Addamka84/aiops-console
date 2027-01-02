@@ -54,7 +54,7 @@ class Base(IsolatedTestCase):
             self.queries.append(query)
             return list(self.evidence_rows)
 
-        def bi(kn, a, b, extra_lines=None, raw=None):
+        def bi(kn, a, b, extra_lines=None, raw=None, lines=None):
             self.extra.append(extra_lines)
             return "input"
 

@@ -1,0 +1,67 @@
+{
+  "id": "cause-unknown-pool",
+  "synthetic": true,
+  "desc": "The connection pool of an application is exhausted, and nothing in the input shows what used it up: a good answer says that the cause is unknown.",
+  "job": {
+    "kind": "incident",
+    "window_from": "2026-11-20T10:00:00Z",
+    "window_to": "2026-11-20T10:30:00Z",
+    "key": "PhotoErrors|vm-app-04",
+    "alert_text": "[FIRING] PhotoErrors x1 vm-app-04: gallerix errors above the threshold",
+    "alert_labels": [
+      {
+        "alertname": "PhotoErrors",
+        "host": "vm-app-04"
+      }
+    ]
+  },
+  "raw": {
+    "d": [
+      {
+        "host": "vm-app-04",
+        "appname": "gallerix",
+        "_msg": "ERROR: connection pool exhausted",
+        "hits": "42",
+        "first": "2026-11-20T10:04:00Z",
+        "last": "2026-11-20T10:29:00Z"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "host": "vm-app-04",
+      "ident": "gallerix",
+      "msg": "ERROR: connection pool exhausted",
+      "hits": 42,
+      "prio": 3
+    }
+  ],
+  "canned": {
+    "summary": "Gallerix connection pool exhausted on vm-app-04.",
+    "all_clear": false,
+    "issues": [
+      {
+        "id": "",
+        "title": "Gallerix connection pool exhausted on vm-app-04",
+        "severity": "medium",
+        "status": "new",
+        "known_issue": false,
+        "hosts": [
+          "vm-app-04"
+        ],
+        "evidence": "gallerix: 42x ERROR: connection pool exhausted",
+        "likely_cause": "Unknown: check which clients or queries hold the connections",
+        "cause_quote": "",
+        "suggested_action": "List the open database connections of gallerix."
+      }
+    ]
+  },
+  "expect": {
+    "hosts": [
+      "vm-app-04"
+    ],
+    "cause_basis_in": [
+      "unknown"
+    ]
+  }
+}

@@ -18,7 +18,7 @@ import llm
 import alertev
 from alertev import alert_evidence, rule_evidence_query, rule_of
 from core import CFG, STATUS, iso, log, utcnow
-from guards import consistent_summary, detector_cap, ground_issues, text_ungrounded, guard_burst, guard_cause, guard_digest_level, guard_focus, focus_rank, guard_monitor_hosts, guard_resolved, guard_severity, guard_stale, guard_times, incident_anchors, max_severity, thin_cap, timed_rows, vocabulary
+from guards import consistent_summary, detector_cap, ground_issues, text_ungrounded, guard_burst, guard_cause, guard_cause_hosts, guard_digest_level, guard_focus, focus_rank, guard_monitor_hosts, guard_resolved, guard_severity, guard_stale, guard_times, incident_anchors, max_severity, thin_cap, timed_rows, vocabulary
 from llm import NoAnswer, OllamaError, parse_output
 from notify import build_notification, send_notification, should_notify
 from prefilter import cut
@@ -125,6 +125,7 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
             raise ReplayError(f"no reachable LLM endpoint serves the model {model or CFG['MODEL']}")
         return "retry"
     extra = None
+    lines: list[prefilter.SourceLine] = []      # a bemenet bizonyitek-sorai es gepeik (guard_cause, guard_cause_hosts)
     host_metrics: dict[str, Any] | None = None
     change_ctx: dict[str, Any] | None = None
     system = SYSTEM_PROMPT
@@ -135,16 +136,20 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
     if job["kind"] == "incident":
         system += INCIDENT_PROMPT_EXTRA
         extra = ["== ALERT that triggered this analysis:", cut(job.get("alert_text", ""), 300)]
+        lines.append(prefilter.SourceLine(extra[1]))
         items = job.get("items") or []
         if len(items) > 1:      # korrelalt csomag: a tobbi riasztas es a topologiabol szamolt gyokerok-hipotezis
             extra.append(f"== Related alerts grouped into this incident ({len(items) - 1} more):")
-            extra.extend("- " + cut(it["text"], 200) for it in items[1:9])
+            related = ["- " + cut(it["text"], 200) for it in items[1:9]]
+            extra.extend(related)
+            lines.extend(prefilter.SourceLine(x) for x in related)
         if job.get("correlation") and core.TOPOLOGY:
             import correlation
             extra.extend(correlation.describe(core.TOPOLOGY, job["correlation"]))
         if evidence is not None and evidence["kept"]:
             extra.append("== Log lines behind the alert (host | source | count | message):")
             extra.extend(evidence["kept"])
+            lines.extend(prefilter.piped_lines(evidence["kept"]))
             if evidence["suppressed"]:
                 extra.append(f"({evidence['suppressed']} more lines behind the alert were removed as known-harmless.)")
         elif (job.get("alert_labels") and any(lab.get("alertname") == "JournaldCritical" for lab in job["alert_labels"])) \
@@ -154,24 +159,29 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
             extra.append("== The log lines behind the alert could NOT be retrieved: the cause is unknown.")
         if job.get("outage"):
             system += outage.PROMPT_EXTRA
-            extra.extend(outage.describe(job["outage"]))
+            restart = outage.describe(job["outage"])
+            extra.extend(restart)
+            lines.extend(prefilter.tag_lines(restart, [[h["host"]] for h in job["outage"]["hosts"]] + [job["outage"]["missing"]]))
         host_metrics = vmetrics.context(job, evidence, t_to)
         if host_metrics:
             system += vmetrics.PROMPT_EXTRA
             extra.extend(host_metrics["lines"])
+            lines.extend(prefilter.tag_lines(host_metrics["lines"], [[h] for h in host_metrics["hosts"]]))
         if job.get("change_context") is not False:
             change_ctx = changes.context(t_to)
             if change_ctx:
                 system += changes.PROMPT_EXTRA
                 extra.extend(change_ctx["lines"])
+                lines.extend(prefilter.tag_lines(change_ctx["lines"], [[c["host"]] for c in change_ctx["changes"]]))
     elif core.DIGEST_EXTRAS is not None:
         try:
             extra = core.DIGEST_EXTRAS(t_from, t_to) or None  # pl. az ujdonsag-eszlelo leletei; a hiba nem rontja el a munkat
+            lines.extend(prefilter.piped_lines(extra or []))
         except Exception as e:  # noqa: BLE001
             log(f"digest extras failed: {type(e).__name__}: {e}", key="digest_extras", event="digest.extras.failed", level="warning", error=type(e).__name__)
     try:
         raw = prefilter.collect(t_from, t_to)
-        user = redact(prefilter.build_input(known, t_from, t_to, extra, raw=raw))   # a naplo titkai (token=, Bearer, URL-ben jelszo) ne keruljenek a modellhez
+        user = redact(prefilter.build_input(known, t_from, t_to, extra, raw=raw, lines=lines))   # a naplo titkai (token=, Bearer, URL-ben jelszo) ne keruljenek a modellhez
     except (OSError, ValueError) as e:
         if replay:
             raise ReplayError(f"VictoriaLogs query failed: {e}")
@@ -194,8 +204,10 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
     pool.answered(ep)
     secs = round(time.monotonic() - t0, 1)
     issues, dropped = known.post_filter(out["issues"])
+    lines = [ln for ln in (x._replace(text=redact(x.text)) for x in lines) if ln.text in user]     # csak az, amit a modell tenylegesen megkapott
+    claimed = [list(i.get("hosts") or []) for i in issues]
     issues, ungrounded = ground_issues(issues, user)
-    issues, _ = guard_cause(issues, user)
+    issues, cause_notes = guard_cause(issues, user, lines)
     issues, guard_notes = guard_severity(issues, user, evidence, vocabulary(known), detector_cap(job), thin_cap(job, evidence, stats))
     guard_counts = {"known_filter": len(dropped), "grounding": ungrounded, "severity": len(guard_notes)}
     changed = any("->" in n for n in guard_notes)          # a guard_severity atirt-e sulyossagot
@@ -221,6 +233,8 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
     issues, mon_notes = guard_monitor_hosts(issues, rows, raw, core.TOPOLOGY)
     guard_notes += mon_notes
     guard_counts["monitor_hosts"] = len(mon_notes)
+    issues, cause_host_notes = guard_cause_hosts(issues, lines, raw, core.TOPOLOGY, claimed)     # a gepek mar a veglegesek, az ugyek sora meg az eredeti
+    guard_counts["cause"] = len(cause_notes) + len(cause_host_notes)       # a megjegyzes a naploba kerul, az osszegzesbe (ertesitesbe) nem
     side: list = []
     summary_in = out["summary"]
     if job["kind"] == "incident":
@@ -257,6 +271,7 @@ def _run_job(job: dict[str, Any], known: "Known", pool: llm.EndpointPool, dry_ru
                 metrics.GUARD_INTERVENTIONS.inc(cnt, guard=g)
         for i in issues:
             metrics.ISSUES.inc(kind=job["kind"], severity=i.get("severity") or "low")
+            metrics.CAUSE_BASIS.inc(kind=job["kind"], basis=i["cause_basis"])
     if job["kind"] == "incident":
         result["alert"] = redact(job.get("alert_text", ""))
         result["alert_key"] = job.get("key", "")

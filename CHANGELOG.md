@@ -4,6 +4,19 @@ All notable changes of aiops-console. The format follows [Keep a Changelog](http
 versions follow [SemVer](https://semver.org/): pre-releases `X.Y.Z-alpha.N` and `X.Y.Z-rc.N`, then `X.Y.Z`. The release job publishes the entry of a tag as its
 GitHub Release notes, and a test checks that the version in `src/aiops.py` has an entry here.
 
+## [2.1.0-alpha.22] - 2027-01-02
+
+### Changed
+- **The label "from log" is now "quote found"**: the quoted line is in the input, which does not prove the cause. The stored value stays `log`, so old incidents and the API are unchanged.
+- **Where the quote may come from:** only log lines, alert and Kuma events, reboots, host metrics, recent changes and the common-restart facts count, and only the lines that the model really received. A quote from the topology section, the root-cause hypothesis, a known-issue note or a section title makes the cause `inferred`. Each line is checked on its own, so a quote that runs over two lines is not found any more.
+- **Which device the quote is from:** if the quoted line belongs only to devices that are neither in the issue nor connected to it by a dependency in the topology (in either direction), the cause is `inferred` and the quote is dropped. For an Uptime Kuma line, both the monitored device and the Kuma host are accepted. If it cannot be decided (no hosts, no topology, a device missing from the topology), the label stays as before.
+- **Trade-off:** a real cause on a device whose dependency is missing from the topology is now labelled `inferred`. A real line with an invented explanation is still `log`: code cannot tell, which is why the wording changed and the labels are measured.
+
+### Added
+- Metrics: `aiops_cause_basis_total{kind, basis}` counts the cause labels, and `aiops_guard_interventions_total{guard="cause"}` the dropped quotes. Replays are not counted.
+- `GET /incidents/quality` and the Incidents page show the root-cause feedback per cause label, with the number of ratings.
+- evalkit: three cases where the right answer is "unknown", a control case with the decisive line, and a real-model expectation for `cause-quote-missing`.
+
 ## [2.1.0-alpha.21] - 2026-12-28
 
 ### Added

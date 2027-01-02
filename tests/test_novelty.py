@@ -307,7 +307,7 @@ class DigestAndApiTests(Base):
             def mark_down(self, ep, why):
                 pass
 
-        def spy(known, t_from, t_to, extra_lines=None, raw=None):
+        def spy(known, t_from, t_to, extra_lines=None, raw=None, lines=None):
             seen.append(extra_lines)
             return "input"
 

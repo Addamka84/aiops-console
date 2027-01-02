@@ -1,7 +1,7 @@
 {
   "id": "cause-quote-found",
   "synthetic": true,
-  "desc": "The model quotes the log line that states the cause; it is kept and labelled 'from log'.",
+  "desc": "The model quotes the log line that states the cause; it is kept and labelled 'log' (shown as 'quote found').",
   "job": {
     "kind": "incident",
     "window_from": "2026-11-20T10:00:00Z",

@@ -930,19 +930,26 @@ def create_app(rt: runtime.Runtime, tokens: dict[str, str] | None = None, sso_ve
         """Mennyire volt jo a triazs az emberi visszajelzes szerint (a legutobbi visszajelzes incidensenkent)."""
         try:
             heads = inc_heads(days * 24, 2000)
+            meta = store.inc_meta(str(h.get("id", "")) for h in heads)
+            fb_of = {k: m["feedback"] for k, m in meta.items() if m.get("feedback")}
+            issues = inc_issues(days * 24, list(fb_of)) if fb_of else {}
         except (OSError, ValueError) as e:
             raise HTTPException(502, vl_down(e))
-        meta = store.inc_meta(str(h.get("id", "")) for h in heads)
-        fbs = [m["feedback"] for m in meta.values() if m.get("feedback")]
+        fbs = list(fb_of.values())
+        by_basis: dict[str, list[dict[str, Any]]] = {b: [] for b in (*metrics.CAUSE_LABELS, "none")}
+        for k, f in fb_of.items():      # a visszajelzes az egesz incidensre szol: az elso (cimado) ugy cimkejehez szamit; none = nincs ugy vagy cimke
+            b = str((issues.get(k) or [{}])[0].get("cause_basis") or "none")
+            by_basis[b if b in by_basis else "none"].append(f)
 
-        def rate(key: str, good: str, skip: Container[str] = ("n/a", "unsure")) -> dict[str, Any]:
-            vals = [f.get(key) for f in fbs if f.get(key) not in skip]
+        def rate(key: str, good: str, skip: Container[str] = ("n/a", "unsure"), of: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+            vals = [f.get(key) for f in (fbs if of is None else of) if f.get(key) not in skip]
             return {"good": sum(1 for v in vals if v == good), "rated": len(vals),
                     "rate": round(sum(1 for v in vals if v == good) / len(vals), 3) if vals else None}
         sev = [f.get("severity") for f in fbs]
         return {"days": days, "incidents": len(heads), "with_feedback": len(fbs),
                 "states": {s: sum(1 for h in heads if (meta.get(str(h.get("id", ""))) or {}).get("state", "open") == s) for s in store.INC_STATES},
                 "root_cause": rate("root_cause", "correct"), "severity": rate("severity", "right"), "grouping": rate("grouping", "right"),
+                "root_cause_by_basis": {b: rate("root_cause", "correct", of=v) for b, v in by_basis.items()},
                 "severity_too_high": sev.count("too_high"), "severity_too_low": sev.count("too_low")}
 
     @app.get("/api/v1/incidents/{inc}")

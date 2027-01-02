@@ -212,7 +212,7 @@ class RunJobInputTests(IsolatedTestCase):
         vlogs.vl_query = lambda q, timeout=None: []
         vlogs.vl_insert = lambda ev, timeout=None: None
 
-        def spy(known, a, b, extra_lines=None, raw=None):
+        def spy(known, a, b, extra_lines=None, raw=None, lines=None):
             seen["extra"] = list(extra_lines or [])
             return "plan homenas2 homesrv3 router"
 

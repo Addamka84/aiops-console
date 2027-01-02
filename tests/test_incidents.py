@@ -100,6 +100,24 @@ class IncidentApiTests(IsolatedTestCase):
         self.assertEqual(q["grouping"]["rate"], 0.5)
         self.assertEqual(q["severity_too_low"], 1)
 
+    def test_quality_root_cause_by_label(self):
+        ISSUES.extend([{"parent": I2, "title": "disk", "severity": "high", "cause_basis": "log"},
+                       {"parent": I2, "title": "side", "severity": "low", "cause_basis": "unknown"}])      # a mellekes ugy cimkeje nem szamit
+        try:
+            self.c.post(f"/api/v1/incidents/{I1}/feedback", headers=self.A, json={"root_cause": "correct", "severity": "right", "grouping": "right"})
+            self.c.post(f"/api/v1/incidents/{I2}/feedback", headers=self.A, json={"root_cause": "wrong", "severity": "right", "grouping": "right"})
+            q = self.c.get("/api/v1/incidents/quality?days=30", headers=self.R).json()["root_cause_by_basis"]
+        finally:
+            del ISSUES[-2:]
+        none = {"good": 0, "rated": 0, "rate": None}
+        self.assertEqual(q, {"log": {"good": 0, "rated": 1, "rate": 0.0}, "symptom": none, "inferred": none, "unknown": none,
+                             "none": {"good": 1, "rated": 1, "rate": 1.0}})                                # I1 cimke nelkuli, regi ugy
+
+    def test_quality_without_feedback_reads_no_issues(self):
+        q = self.c.get("/api/v1/incidents/quality?days=30", headers=self.R).json()
+        self.assertEqual(q["root_cause_by_basis"]["log"], {"good": 0, "rated": 0, "rate": None})
+        self.assertFalse([x for x in self.qs if "kind:issue" in x])
+
     def test_validation_and_roles(self):
         self.assertEqual(self.c.post(f"/api/v1/incidents/{I1}/state", headers=self.R, json={"state": "resolved"}).status_code, 403)
         self.assertEqual(self.c.post(f"/api/v1/incidents/{I1}/state", headers=self.A, json={"state": "closed"}).status_code, 422)
